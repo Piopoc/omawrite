@@ -12,7 +12,8 @@ public:
     explicit MarkdownHighlighter(QTextDocument *document);
 
     void setTheme(bool darkMode, const QString &background, const QString &foreground,
-                  const QString &accent, const QString &codeBackground);
+                  const QString &accent, const QString &codeBackground,
+                  const QString &math = QString());
     void setSearch(const QString &query, int currentMatchStart);
     void clearCurrentMatch();
     void setCaret(int position);
@@ -30,7 +31,11 @@ public:
     // Inside a fence the state is InsideFence plus twice the fence characters
     // past three that opened it, plus one for tildes, since only a fence of the
     // same character at least that long closes it.
-    enum BlockState { Prose = 0, InsideFence = 1 };
+    //
+    // A block of display math, from a line holding only $$ to the next, is
+    // InsideMath: negative, so every "is this code" test (>= InsideFence) still
+    // reads it as prose.
+    enum BlockState { InsideMath = -2, Prose = 0, InsideFence = 1 };
 
     struct InlineMarkup {
         InlineKind kind;
@@ -47,6 +52,11 @@ public:
 
     // Inline code spans, backticks included.
     static QList<Span> codeSpans(const QString &text);
+    // $…$ and $$…$$ on one line, dollars included, outside code. An opening $
+    // is not followed by a space and a closing one not preceded by one, so
+    // "costs $5 and $6" is not math; \$ is a literal dollar.
+    static QList<Span> mathSpans(const QString &text, const QList<Span> &code);
+    static bool isMathFence(const QString &text);
     static int openingFenceLength(const QString &text);
     static bool isThematicBreak(const QString &text);
     static bool closesFence(const QString &text, int openingLength,
@@ -84,6 +94,8 @@ private:
     QString m_customForeground;
     QString m_customAccent;
     QString m_customCodeBackground;
+    QString m_customMath;
+    QTextCharFormat m_mathFormat;
     QTextCharFormat m_markerFormat;
     QTextCharFormat m_hiddenMarkerFormat;
     QTextCharFormat m_headingFormat;

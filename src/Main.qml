@@ -4,6 +4,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Window
 import "EditorMutations.js" as EditorMutations
+import "SlashCommands.js" as SlashCommands
 
 ApplicationWindow {
     id: win
@@ -32,10 +33,13 @@ ApplicationWindow {
     readonly property int footerHeight: scaledSize(32)
     // Never wider than the Flickable's viewport, whatever the floor asks for:
     // a tiling compositor can resize the window below its minimum width.
-    readonly property int editorWidth: Math.min(
-        Math.round(writerFontMetrics.averageCharacterWidth * 65),
-        Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-        Math.max(0, width - 48))
+    // The column holds backend.columnChars characters, or with 0 runs the
+    // window's width less a margin of a few characters.
+    readonly property int editorWidth: backend.columnChars > 0
+        ? Math.min(Math.round(writerFontMetrics.averageCharacterWidth * backend.columnChars),
+                   Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
+                   Math.max(0, width - 48))
+        : Math.max(0, width - 48 - Math.round(writerFontMetrics.averageCharacterWidth * 4))
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -47,6 +51,16 @@ ApplicationWindow {
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
+    // The rendered document stands in for the editor while this is on.
+    property bool previewMode: false
+    // The preview page was drawn for a theme, font or width since changed.
+    property bool previewStale: false
+    // Where the "/" that opened the slash menu sits, or -1 with no menu.
+    property int slashStart: -1
+    // Between the "/" key and the slash landing in the text, when the caret
+    // may not have moved past it yet.
+    property bool slashPending: false
+    property var slashSnippets: []
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -103,6 +117,124 @@ ApplicationWindow {
         win.visibility = win.visibility === Window.FullScreen
             ? Window.Windowed
             : Window.FullScreen;
+    }
+
+    // How far down the editor is, as a fraction, which is how the editor and
+    // the preview hand the reading place to each other.
+    function editorScrollFraction() {
+        var range = editorFlick.contentHeight - editorFlick.height;
+        return range > 0 ? editorFlick.contentY / range : 0;
+    }
+
+    function togglePreview() {
+        if (!previewMode) {
+            if (searchOpen)
+                closeSearch();
+            closeSlash();
+            var fraction = editorScrollFraction();
+            previewMode = true;
+            if (previewLoader.item) {
+                previewLoader.item.initialFraction = fraction;
+                if (previewStale)
+                    previewLoader.item.reload();
+                else
+                    previewLoader.item.refresh();
+                previewStale = false;
+            } else {
+                previewLoader.startFraction = fraction;
+                previewLoader.active = true;
+            }
+            if (previewLoader.item)
+                previewLoader.item.giveFocus();
+            return;
+        }
+
+        if (previewLoader.item) {
+            previewLoader.item.scrollFraction(function(fraction) {
+                var range = editorFlick.contentHeight - editorFlick.height;
+                editorFlick.scrollTo(Math.max(0, range) * fraction);
+            });
+        }
+        previewMode = false;
+        editor.forceActiveFocus();
+    }
+
+    // A new theme, font, size or width redraws a preview on screen in place,
+    // and one off screen when it next shows.
+    function previewStyleChanged() {
+        if (!previewLoader.item)
+            return;
+        if (!previewMode) {
+            previewStale = true;
+            return;
+        }
+        previewLoader.item.scrollFraction(function(fraction) {
+            previewLoader.item.initialFraction = fraction;
+            previewLoader.item.reload();
+        });
+    }
+
+    // Leaves the preview first, for the shortcuts that act on the source.
+    function showEditor() {
+        if (previewMode)
+            togglePreview();
+    }
+
+    function openSlash(position) {
+        slashSnippets = backend.snippets();
+        slashStart = position;
+        slashPending = true;
+        slashMenu.currentIndex = 0;
+        Qt.callLater(function() {
+            slashPending = false;
+            updateSlash();
+        });
+    }
+
+    function closeSlash() {
+        slashStart = -1;
+        slashPending = false;
+        slashMenu.close();
+    }
+
+    // Follows the caret: the menu lives while the caret sits past its "/"
+    // on the same word, and shows only while something matches.
+    function updateSlash() {
+        if (slashStart < 0 || slashPending)
+            return;
+        var caret = editor.cursorPosition;
+        if (caret <= slashStart || editor.selectionStart !== editor.selectionEnd
+                || editor.getText(slashStart, slashStart + 1) !== "/") {
+            closeSlash();
+            return;
+        }
+        var query = editor.getText(slashStart + 1, caret);
+        if (/\s/.test(query)) {
+            closeSlash();
+            return;
+        }
+        slashMenu.items = SlashCommands.matchSnippets(slashSnippets, query);
+        if (slashMenu.items.length === 0) {
+            slashMenu.close();
+            return;
+        }
+        var rect = editor.positionToRectangle(slashStart);
+        slashMenu.x = rect.x;
+        slashMenu.y = rect.y + rect.height + 4;
+        if (!slashMenu.opened)
+            slashMenu.open();
+    }
+
+    function acceptSlash(snippet) {
+        var start = slashStart;
+        var end = editor.cursorPosition;
+        closeSlash();
+        if (start < 0 || !snippet)
+            return;
+        var expanded = SlashCommands.expand(snippet.body);
+        editor.forceActiveFocus();
+        EditorMutations.replaceRange(editor, start, end, expanded.text,
+                                     expanded.caret, expanded.caret);
     }
 
     // Only the search field and the next and previous controls select a
@@ -200,30 +332,47 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+H"
-        onActivated: win.openSearch(true)
+        onActivated: {
+            win.showEditor();
+            win.openSearch(true);
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+E"
+        onActivated: win.togglePreview()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+W"
+        onActivated: backend.cycleColumnWidth()
     }
 
     Shortcut {
         sequence: "Ctrl+B"
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.wrapSelection("**")
     }
 
     Shortcut {
         sequence: "Ctrl+I"
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.wrapSelection("*")
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+X"
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.wrapSelection("~~")
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.insertLink()
     }
 
@@ -282,18 +431,23 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Z"
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.WindowShortcut
+        enabled: !win.previewMode
         onActivated: editor.redo()
     }
 
     Shortcut {
         sequence: "Ctrl+F"
-        onActivated: win.openSearch(false)
+        onActivated: {
+            win.showEditor();
+            win.openSearch(false);
+        }
     }
 
     Shortcut {
@@ -324,8 +478,18 @@ ApplicationWindow {
                 win.completePendingAction();
         }
 
+        function onThemeColorsChanged() { win.previewStyleChanged(); }
+        function onEditorFontChanged() { win.previewStyleChanged(); }
+        function onColumnCharsChanged() { win.previewStyleChanged(); }
+        function onTextScaleChanged() { win.previewStyleChanged(); }
+
         // Inserting the file leaves the caret at its end; start at the top.
         function onFileOpened() {
+            win.closeSlash();
+            if (win.previewMode && previewLoader.item) {
+                previewLoader.item.initialFraction = 0;
+                previewLoader.item.reload();
+            }
             editor.cursorPosition = 0;
             editorFlick.scrollTo(0);
             if (win.searchOpen) {
@@ -445,6 +609,7 @@ ApplicationWindow {
             id: editorFlick
             objectName: "editorScroll"
             anchors.fill: parent
+            visible: !win.previewMode
             anchors.leftMargin: 24
             anchors.rightMargin: 24
             // Inset the scrolling area by the footer strip at both ends, so
@@ -699,7 +864,10 @@ ApplicationWindow {
                     color: win.textColor
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
-                onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
+                onCursorPositionChanged: {
+                    backend.setCaretPosition(cursorPosition);
+                    win.updateSlash();
+                }
                 onFontChanged: backend.documentFontChanged()
 
                 // The document's own characters, where `text` turns non-breaking
@@ -973,6 +1141,36 @@ ApplicationWindow {
 
                 Keys.priority: Keys.BeforeItem
                 Keys.onPressed: function(event) {
+                    // The slash menu is steered from here, as typing never
+                    // leaves the editor while it is open.
+                    if (win.slashStart >= 0 && slashMenu.opened) {
+                        if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                            slashMenu.move(event.key === Qt.Key_Down ? 1 : -1);
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                || event.key === Qt.Key_Tab) {
+                            slashMenu.chooseCurrent();
+                            event.accepted = true;
+                            return;
+                        }
+                    }
+                    if (win.slashStart >= 0 && event.key === Qt.Key_Escape) {
+                        win.closeSlash();
+                        event.accepted = true;
+                        return;
+                    }
+                    // The "/" itself is written as usual; the menu then reads
+                    // what follows it.
+                    if (event.text === "/"
+                            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                            && !backend.insideFence(selectionStart)
+                            && SlashCommands.opensMenuAfter(
+                                   selectionStart > 0 ? getText(selectionStart - 1, selectionStart) : "")) {
+                        win.openSlash(selectionStart);
+                    }
+
                     var pasteKey = (event.key === Qt.Key_V)
                         && (event.modifiers & Qt.ControlModifier)
                         && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier));
@@ -1021,6 +1219,7 @@ ApplicationWindow {
 
                 onTextChanged: {
                     hoveredLinkUrl = "";
+                    win.updateSlash();
                     if (win.searchUpdating)
                         return;
                     var contentChanged = backend.editorTextChanged();
@@ -1093,10 +1292,49 @@ ApplicationWindow {
                     width: Math.min(implicitWidth, win.width - 32)
                 }
 
+                SlashMenu {
+                    id: slashMenu
+                    objectName: "slashMenu"
+                    textScale: win.textScale
+                    fontFamily: backend.editorFont
+                    panelColor: win.panelColor
+                    textColor: win.textColor
+                    mutedColor: win.mutedColor
+                    highlightColor: backend.themeAccent
+                    highlightTextColor: backend.themeAccentForeground
+                    onChosen: function(snippet) { win.acceptSlash(snippet); }
+                    onClosed: {
+                        // Pressing outside closes it; that ends the command too.
+                        if (win.slashStart >= 0 && !editor.activeFocus)
+                            win.slashStart = -1;
+                    }
+                }
+
                 Component.onCompleted: {
                     backend.attachDocument(textDocument);
                     forceActiveFocus();
                 }
+            }
+        }
+
+        // Loaded the first time the preview shows, and kept, so switching back
+        // and forth is instant.
+        Loader {
+            id: previewLoader
+            objectName: "previewLoader"
+            property real startFraction: 0
+            anchors.fill: parent
+            anchors.topMargin: win.footerHeight
+            anchors.bottomMargin: win.footerHeight
+            active: false
+            visible: win.previewMode
+            source: "PreviewPane.qml"
+            onLoaded: {
+                item.fontPixelSize = Qt.binding(function() { return win.editorFontPixelSize; });
+                item.pageColor = Qt.binding(function() { return win.pageColor; });
+                item.initialFraction = startFraction;
+                if (win.previewMode)
+                    item.giveFocus();
             }
         }
 
@@ -1145,6 +1383,30 @@ ApplicationWindow {
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
+            }
+
+            FooterIconButton {
+                objectName: "widthButton"
+                iconName: "width"
+                size: win.scaledSize(16)
+                iconColor: win.mutedColor
+                opacity: 0.55
+                tooltip: qsTr("Text Width")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: backend.cycleColumnWidth()
+            }
+
+            FooterIconButton {
+                objectName: "previewButton"
+                iconName: win.previewMode ? "edit" : "preview"
+                size: win.scaledSize(16)
+                iconColor: win.previewMode ? win.textColor : win.mutedColor
+                opacity: win.previewMode ? 0.9 : 0.55
+                tooltip: win.previewMode ? qsTr("Edit") : qsTr("Preview")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: win.togglePreview()
             }
 
             Label {

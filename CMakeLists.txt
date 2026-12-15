@@ -12,7 +12,10 @@ endif()
 # Widgets and PrintSupport are for the system print dialog, which is why the
 # app runs a QApplication rather than a QGuiApplication.
 find_package(Qt6 REQUIRED COMPONENTS
-  Core Gui Concurrent Widgets PrintSupport Qml Quick QuickControls2 DBus Test GuiPrivate)
+  Core Gui Concurrent Widgets PrintSupport Qml Quick QuickControls2 DBus Test GuiPrivate
+  WebEngineQuick)
+# md4c turns Markdown into HTML for the preview, with $…$ and $$…$$ as math.
+find_package(md4c REQUIRED)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -22,11 +25,13 @@ add_library(omawrite_core STATIC ${omawrite_sources})
 target_include_directories(omawrite_core PUBLIC src)
 target_link_libraries(omawrite_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Widgets Qt6::PrintSupport
-  Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
+  Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus md4c::md4c-html)
 target_compile_options(omawrite_core PUBLIC -Wall -Wextra)
 
+# Only the app shows the preview, so only it pulls in the web engine; the
+# tests render the preview's HTML without one.
 add_executable(omawrite src/main.cpp src/resources.qrc)
-target_link_libraries(omawrite PRIVATE omawrite_core)
+target_link_libraries(omawrite PRIVATE omawrite_core Qt6::WebEngineQuick)
 
 # The tests read the QML they drive straight from src/.
 enable_testing()

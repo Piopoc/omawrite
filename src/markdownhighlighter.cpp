@@ -18,6 +18,13 @@ bool hasInlineDelimiters(const QString &text) {
         || text.contains(QLatin1Char('[')) || text.contains(QLatin1Char('~'));
 }
 
+bool escapedAt(const QString &text, int position) {
+    int backslashes = 0;
+    for (int i = position - 1; i >= 0 && text.at(i) == QLatin1Char('\\'); --i)
+        ++backslashes;
+    return backslashes % 2 != 0;
+}
+
 } // namespace
 
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
@@ -28,12 +35,13 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
 // One setter for the whole theme, so a theme change rehighlights once.
 void MarkdownHighlighter::setTheme(bool darkMode, const QString &background,
                                    const QString &foreground, const QString &accent,
-                                   const QString &codeBackground) {
+                                   const QString &codeBackground, const QString &math) {
     if (m_darkMode == darkMode && m_customBackground == background
             && m_customForeground == foreground && m_customAccent == accent
-            && m_customCodeBackground == codeBackground)
+            && m_customCodeBackground == codeBackground && m_customMath == math)
         return;
 
+    m_customMath = math;
     m_darkMode = darkMode;
     m_customBackground = background;
     m_customForeground = foreground;
@@ -223,6 +231,10 @@ void MarkdownHighlighter::rebuildFormats() {
     m_quoteFormat.setForeground(quote);
     m_quoteFormat.setFontItalic(true);
 
+    // Math reads as its own language, like code, in the theme's math colour.
+    m_mathFormat = QTextCharFormat();
+    m_mathFormat.setForeground(!m_customMath.isEmpty() ? QColor(m_customMath) : link);
+
     m_linkFormat = QTextCharFormat();
     m_linkFormat.setForeground(link);
     m_linkFormat.setFontUnderline(true);
@@ -250,6 +262,21 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         return;
     }
 
+    // Display math runs literal from one $$ line to the next, as a fence does.
+    if (previous == InsideMath) {
+        const bool closing = isMathFence(text);
+        setCurrentBlockState(closing ? Prose : InsideMath);
+        setFormat(0, text.length(), closing ? m_markerFormat : m_mathFormat);
+        highlightSearch(text);
+        return;
+    }
+    if (isMathFence(text)) {
+        setCurrentBlockState(InsideMath);
+        setFormat(0, text.length(), m_markerFormat);
+        highlightSearch(text);
+        return;
+    }
+
     const int opening = openingFenceLength(text);
     if (opening > 0) {
         const bool tildes = text.trimmed().startsWith(QLatin1Char('~'));
@@ -262,7 +289,8 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
 
     if (!text.isEmpty()) {
         highlightMarkers(text);
-        if (text.contains(QLatin1Char('`')) || hasInlineDelimiters(text))
+        if (text.contains(QLatin1Char('`')) || text.contains(QLatin1Char('$'))
+                || hasInlineDelimiters(text))
             highlightInline(text);
     }
     highlightSearch(text);
@@ -493,7 +521,7 @@ void MarkdownHighlighter::highlightInline(const QString &text) {
     };
 
     // Code keeps its own styling even when emphasis or a link encloses it.
-    const QList<Span> code = codeSpans(text);
+    QList<Span> code = codeSpans(text);
     QList<bool> inCode(text.length(), false);
     for (const Span &span : code) {
         for (int i = span.start; i < span.start + span.length; ++i) {
@@ -501,6 +529,19 @@ void MarkdownHighlighter::highlightInline(const QString &text) {
             inCode[i] = true;
         }
     }
+
+    // Math is literal to Markdown too: the _ in $a_1$ is a subscript. Its
+    // dollars recede like any marker; from here on it counts as code.
+    const QList<Span> math = mathSpans(text, code);
+    for (const Span &span : math) {
+        const int fence = text.mid(span.start, 2) == QLatin1String("$$") ? 2 : 1;
+        for (int i = span.start; i < span.start + span.length; ++i) {
+            const bool dollar = i < span.start + fence || i >= span.start + span.length - fence;
+            mergeFormat(i, dollar ? m_markerFormat : m_mathFormat);
+            inCode[i] = true;
+        }
+    }
+    code += math;
 
     // Outer markup first, so what it encloses has the last word: a link inside
     // bold keeps its colour. Strikethrough draws over code too.
@@ -576,7 +617,9 @@ QList<MarkdownHighlighter::Span> MarkdownHighlighter::codeSpans(const QString &t
 QList<MarkdownHighlighter::InlineMarkup> MarkdownHighlighter::inlineMarkup(const QString &text) {
     if (!hasInlineDelimiters(text))
         return {};
-    return inlineMarkup(text, codeSpans(text));
+    QList<Span> literal = codeSpans(text);
+    literal += mathSpans(text, literal);
+    return inlineMarkup(text, literal);
 }
 
 QList<MarkdownHighlighter::InlineMarkup> MarkdownHighlighter::inlineMarkup(
@@ -730,4 +773,61 @@ QString MarkdownHighlighter::linkUrlAt(const QString &text, int position) {
             .replace(escapedPunctuation, QStringLiteral("\\1"));
     }
     return {};
+}
+
+bool MarkdownHighlighter::isMathFence(const QString &text) {
+    return text.trimmed() == QLatin1String("$$");
+}
+
+QList<MarkdownHighlighter::Span> MarkdownHighlighter::mathSpans(const QString &text,
+                                                              const QList<Span> &code) {
+    QList<Span> spans;
+    if (!text.contains(QLatin1Char('$')))
+        return spans;
+
+    const auto inCode = [&code](int position) {
+        return std::any_of(code.cbegin(), code.cend(), [position](const Span &span) {
+            return position >= span.start && position < span.start + span.length;
+        });
+    };
+    const auto isDollar = [&](int i) {
+        return i >= 0 && i < text.length() && text.at(i) == QLatin1Char('$')
+            && !escapedAt(text, i) && !inCode(i);
+    };
+
+    int i = 0;
+    while (i < text.length()) {
+        if (!isDollar(i)) {
+            ++i;
+            continue;
+        }
+        const int fence = isDollar(i + 1) ? 2 : 1;
+        const int contentStart = i + fence;
+        // An opening dollar hugs its content.
+        if (contentStart >= text.length() || text.at(contentStart).isSpace()) {
+            i = contentStart;
+            continue;
+        }
+        int close = -1;
+        for (int j = contentStart; j < text.length(); ++j) {
+            if (!isDollar(j))
+                continue;
+            const bool closes = fence == 2 ? isDollar(j + 1) : !isDollar(j + 1);
+            // ...and so does a closing one; "$5 and $6" stays money.
+            if (closes && !text.at(j - 1).isSpace()
+                    && (fence == 2 || j + 1 >= text.length() || !text.at(j + 1).isDigit())) {
+                close = j;
+                break;
+            }
+            if (fence == 2)
+                ++j;
+        }
+        if (close < 0) {
+            i = contentStart;
+            continue;
+        }
+        spans.append({i, close + fence - i});
+        i = close + fence;
+    }
+    return spans;
 }

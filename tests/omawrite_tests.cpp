@@ -24,6 +24,7 @@
 
 #include "backend.h"
 #include "markdownhighlighter.h"
+#include "markdownrender.h"
 #include "portalfilepicker.h"
 #include "translator.h"
 
@@ -513,6 +514,124 @@ private slots:
         QSettings().setValue(QStringLiteral("editor/font"), QStringLiteral("No Such Font"));
         QCOMPARE(Backend().editorFont(), Backend::defaultEditorFont());
         QSettings().remove(QStringLiteral("editor/font"));
+    }
+
+    void findsMathOutsideCode() {
+        const auto spans = [](const QString &text) {
+            QStringList found;
+            for (const auto &span : MarkdownHighlighter::mathSpans(
+                     text, MarkdownHighlighter::codeSpans(text)))
+                found << text.mid(span.start, span.length);
+            return found;
+        };
+        QCOMPARE(spans(QStringLiteral("so $a_1 + b$ and $$x^2$$ end")),
+                 QStringList({QStringLiteral("$a_1 + b$"), QStringLiteral("$$x^2$$")}));
+        // Money, escaped dollars, a dollar beside a space, and code are not math.
+        QVERIFY(spans(QStringLiteral("costs $5 and $6 today")).isEmpty());
+        QVERIFY(spans(QStringLiteral(R"(\$x\$)")).isEmpty());
+        QVERIFY(spans(QStringLiteral("a $ b $ c")).isEmpty());
+        QVERIFY(spans(QStringLiteral("`$x$`")).isEmpty());
+
+        // An underscore or star inside math is TeX, not emphasis.
+        QVERIFY(MarkdownHighlighter::inlineMarkup(QStringLiteral("$a_1 + b_1$")).isEmpty());
+        QVERIFY(MarkdownHighlighter::inlineMarkup(QStringLiteral("$a * b * c$")).isEmpty());
+        QCOMPARE(MarkdownHighlighter::inlineMarkup(QStringLiteral("$x$ and *word*")).size(), 1);
+
+        QVERIFY(MarkdownHighlighter::isMathFence(QStringLiteral("  $$ ")));
+        QVERIFY(!MarkdownHighlighter::isMathFence(QStringLiteral("$$x$$")));
+    }
+
+    void highlightsDisplayMathBlocks() {
+        QTextDocument document;
+        document.setPlainText(QStringLiteral("text\n$$\na_1 * b\n$$\n*after*"));
+        MarkdownHighlighter highlighter(&document);
+        highlighter.setTheme(true, "#101010", "#eeeeee", "#5584aa", "#23372b", "#ff8fa3");
+        QCOMPARE(document.findBlockByNumber(1).userState(), int(MarkdownHighlighter::InsideMath));
+        QCOMPARE(document.findBlockByNumber(2).userState(), int(MarkdownHighlighter::InsideMath));
+        QCOMPARE(document.findBlockByNumber(3).userState(), int(MarkdownHighlighter::Prose));
+        const auto colourAt = [&document](int block) {
+            const QTextLayout *layout = document.findBlockByNumber(block).layout();
+            for (const QTextLayout::FormatRange &range : layout->formats()) {
+                if (range.start == 0)
+                    return range.format.foreground().color().name();
+            }
+            return QString();
+        };
+        QCOMPARE(colourAt(2), QStringLiteral("#ff8fa3"));
+    }
+
+    void rendersMarkdownAndMathAsHtml() {
+        const QString body = MarkdownRender::bodyHtml(
+            QStringLiteral("# Title\n\nInline $a_1$ and\n\n$$\\frac{1}{2}$$\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"));
+        QVERIFY(body.contains(QStringLiteral("<h1>Title</h1>")));
+        QVERIFY(body.contains(QStringLiteral("<x-equation>a_1</x-equation>")));
+        QVERIFY(body.contains(QStringLiteral("<x-equation type=\"display\">\\frac{1}{2}</x-equation>")));
+        QVERIFY(body.contains(QStringLiteral("<table>")));
+
+        // Raw HTML in a document is shown, not run.
+        QVERIFY(!MarkdownRender::bodyHtml(QStringLiteral("<script>alert(1)</script>"))
+                     .contains(QStringLiteral("<script>")));
+
+        MarkdownRender::Style style;
+        style.fontFamily = QStringLiteral("Evil\"; } body { x");
+        style.background = QStringLiteral("not a colour");
+        style.columnChars = 0;
+        const QString page = MarkdownRender::page(body, style, QString());
+        QVERIFY(page.contains(QStringLiteral("font-family: \"Evil  body  x\"")));
+        QVERIFY(page.contains(QStringLiteral("background: #101010")));
+        QVERIFY(page.contains(QStringLiteral("max-width: none")));
+        QVERIFY(!page.contains(QStringLiteral("MathJax =")));
+    }
+
+    void readsSnippets() {
+        const QVariantList snippets = Backend::parseSnippets(R"([
+            {"trigger": "sig", "body": "Regards,\n{{cursor}}"},
+            {"trigger": "two words", "body": "skipped"},
+            {"trigger": "nobody"},
+            {"trigger": "lbl", "label": "With label", "body": "x"}
+        ])");
+        QCOMPARE(snippets.size(), 2);
+        QCOMPARE(snippets.at(0).toMap().value("label").toString(), QStringLiteral("sig"));
+        QCOMPARE(snippets.at(1).toMap().value("label").toString(), QStringLiteral("With label"));
+        QVERIFY(Backend::parseSnippets("not json").isEmpty());
+
+        // The user's own replace a built-in of the same trigger and add the rest.
+        const QString folder = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+            + QStringLiteral("/omawrite");
+        QDir().mkpath(folder);
+        QFile file(folder + QStringLiteral("/snippets.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"([{"trigger": "frac", "body": "mine"}, {"trigger": "zz", "body": "new"}])");
+        file.close();
+        auto cleanup = qScopeGuard([&file] { file.remove(); });
+        const QVariantList merged = Backend().snippets();
+        const auto bodyOf = [&merged](const QString &trigger) {
+            for (const QVariant &item : merged) {
+                if (item.toMap().value("trigger").toString() == trigger)
+                    return item.toMap().value("body").toString();
+            }
+            return QString();
+        };
+        QCOMPARE(bodyOf(QStringLiteral("frac")), QStringLiteral("mine"));
+        QCOMPARE(bodyOf(QStringLiteral("zz")), QStringLiteral("new"));
+        QCOMPARE(bodyOf(QStringLiteral("eq")), QStringLiteral("$$\n{{cursor}}\n$$"));
+    }
+
+    void cyclesColumnWidth() {
+        QSettings().remove(QStringLiteral("editor/columnChars"));
+        Backend backend;
+        QCOMPARE(backend.columnChars(), 65);
+        QSignalSpy changed(&backend, &Backend::columnCharsChanged);
+        backend.cycleColumnWidth();
+        QCOMPARE(backend.columnChars(), 85);
+        QCOMPARE(Backend().columnChars(), 85);
+        backend.cycleColumnWidth();
+        backend.cycleColumnWidth();
+        QCOMPARE(backend.columnChars(), 0);
+        backend.cycleColumnWidth();
+        QCOMPARE(backend.columnChars(), 65);
+        QCOMPARE(changed.count(), 4);
+        QSettings().remove(QStringLiteral("editor/columnChars"));
     }
 
     void findsStrikethroughOutsideCode() {

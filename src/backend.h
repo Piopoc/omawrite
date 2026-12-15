@@ -34,6 +34,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString themeSelection READ themeSelection NOTIFY themeColorsChanged)
     Q_PROPERTY(QString themeSelectionForeground READ themeSelectionForeground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString themePanelBackground READ themePanelBackground NOTIFY themeColorsChanged)
+    Q_PROPERTY(QString themeMath READ themeMath NOTIFY themeColorsChanged)
+    Q_PROPERTY(int columnChars READ columnChars NOTIFY columnCharsChanged)
     Q_PROPERTY(QString editorFont READ editorFont WRITE setEditorFont NOTIFY editorFontChanged)
     Q_PROPERTY(QStringList availableFonts READ availableFonts CONSTANT)
 
@@ -61,6 +63,10 @@ public:
     QString themeSelection() const { return m_themeSelection; }
     QString themePanelBackground() const { return m_themePanelBackground; }
     QString themeSelectionForeground() const { return m_themeSelectionForeground; }
+    QString themeMath() const { return m_themeMath; }
+    // How many characters a line of text may hold; 0 runs the window's width.
+    int columnChars() const { return m_columnChars; }
+    static QVariantList parseSnippets(const QByteArray &json);
     QString editorFont() const { return m_editorFont; }
     void setEditorFont(const QString &family);
     QStringList availableFonts() const;
@@ -92,6 +98,15 @@ public:
     Q_INVOKABLE void holdAutoSave(bool held);
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void copyAsHtml();
+    // The preview page, and its body alone for refreshing a page already shown.
+    Q_INVOKABLE QString previewHtml(int fontPixelSize) const;
+    Q_INVOKABLE QString previewBody() const;
+    // Where a relative image in the document is found from.
+    Q_INVOKABLE QUrl previewBaseUrl() const;
+    Q_INVOKABLE void cycleColumnWidth();
+    // The slash commands: the built-in ones, then the user's own from
+    // ~/.config/omawrite/snippets.json, which replace any of the same trigger.
+    Q_INVOKABLE QVariantList snippets() const;
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString clipboardText() const;
@@ -123,6 +138,7 @@ signals:
     void textScaleChanged();
     void themeColorsChanged();
     void editorFontChanged();
+    void columnCharsChanged();
     void saveFailed();
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
@@ -206,6 +222,8 @@ private:
     QString m_themeSelection;
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
+    QString m_themeMath;
+    int m_columnChars = 65;
     QString m_editorFont;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;

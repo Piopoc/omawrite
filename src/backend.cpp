@@ -21,6 +21,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStringDecoder>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
@@ -40,6 +41,7 @@
 #include <iterator>
 
 #include "markdownhighlighter.h"
+#include "markdownrender.h"
 
 constexpr qreal typoraLineHeightPercent = 140;
 
@@ -57,6 +59,11 @@ constexpr qreal textZoomSteps[] = {0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.
 constexpr int textZoomStepCount = int(std::size(textZoomSteps));
 
 const QString editorFontSetting = QStringLiteral("editor/font");
+const QString columnCharsSetting = QStringLiteral("editor/columnChars");
+
+// The widths the text column steps through, in characters; 0 is the whole
+// window. 65 is where Omawrite started, a comfortable line for prose.
+constexpr int columnWidthSteps[] = {65, 85, 110, 0};
 
 // Noto ships a separate family per script, which buries every other font in
 // the picker. Offer only the core Latin families; the rest still serve as
@@ -193,6 +200,12 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
         : defaultEditorFont();
+
+    bool columnOk = false;
+    const int storedColumn = QSettings().value(columnCharsSetting, 65).toInt(&columnOk);
+    if (columnOk && std::find(std::begin(columnWidthSteps), std::end(columnWidthSteps),
+                              storedColumn) != std::end(columnWidthSteps))
+        m_columnChars = storedColumn;
 
     const QString stateDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(stateDirectory);
@@ -352,7 +365,7 @@ void Backend::attachDocument(QObject *textDocument) {
     m_lastDocumentText = currentDocumentText();
     m_highlighter = new MarkdownHighlighter(m_document);
     m_highlighter->setTheme(m_darkMode, m_themeBackground, m_themeForeground, m_themeAccent,
-                            m_themePanelBackground);
+                            m_themePanelBackground, m_themeMath);
     m_highlighter->setCaret(m_caretPosition);
 
     connect(m_document, &QTextDocument::contentsChange, this,
@@ -563,6 +576,110 @@ void Backend::copyAsHtml() {
     mimeData->setText(rendered.toPlainText());
     QGuiApplication::clipboard()->setMimeData(mimeData);
     setStatus(tr("Copied as HTML."));
+}
+
+QString Backend::previewBody() const {
+    return MarkdownRender::bodyHtml(currentDocumentText());
+}
+
+QString Backend::previewHtml(int fontPixelSize) const {
+    MarkdownRender::Style style;
+    style.background = m_themeBackground;
+    style.foreground = m_themeForeground;
+    style.accent = m_themeAccent;
+    style.panel = m_themePanelBackground;
+    style.muted = m_darkMode ? QStringLiteral("#909191") : QStringLiteral("#aeb1b5");
+    style.math = m_themeMath;
+    style.fontFamily = m_editorFont;
+    style.fontPixelSize = fontPixelSize;
+    style.columnChars = m_columnChars;
+    return MarkdownRender::page(previewBody(), style, MarkdownRender::mathJaxUrl());
+}
+
+QUrl Backend::previewBaseUrl() const {
+    // The trailing slash makes the folder, not the file, what relative
+    // paths resolve against.
+    const QString folder = m_fileUrl.isLocalFile()
+        ? QFileInfo(m_fileUrl.toLocalFile()).absolutePath()
+        : QDir::homePath();
+    return QUrl::fromLocalFile(folder + QLatin1Char('/'));
+}
+
+void Backend::cycleColumnWidth() {
+    const auto current = std::find(std::begin(columnWidthSteps), std::end(columnWidthSteps),
+                                   m_columnChars);
+    const auto next = current == std::end(columnWidthSteps) || std::next(current) == std::end(columnWidthSteps)
+        ? std::begin(columnWidthSteps)
+        : std::next(current);
+    m_columnChars = *next;
+    QSettings().setValue(columnCharsSetting, m_columnChars);
+    emit columnCharsChanged();
+    setStatus(m_columnChars > 0 ? tr("Text width: %1 characters").arg(m_columnChars)
+                                : tr("Text width: full window"));
+}
+
+// Each snippet is {"trigger": "frac", "body": "$\\frac{{{cursor}}}{}$"},
+// with an optional "label" for the menu. A trigger is one word; what does not
+// fit the shape is skipped, so one typo costs one snippet, not the file.
+QVariantList Backend::parseSnippets(const QByteArray &json) {
+    QVariantList snippets;
+    const QJsonDocument document = QJsonDocument::fromJson(json);
+    const QJsonArray entries = document.array();
+    static const QRegularExpression oneWord(QStringLiteral("^\\S+$"));
+    for (const QJsonValue &entry : entries) {
+        const QJsonObject object = entry.toObject();
+        const QString trigger = object.value(QStringLiteral("trigger")).toString();
+        const QJsonValue body = object.value(QStringLiteral("body"));
+        if (!oneWord.match(trigger).hasMatch() || !body.isString())
+            continue;
+        const QString label = object.value(QStringLiteral("label")).toString();
+        snippets.append(QVariantMap{{QStringLiteral("trigger"), trigger},
+                                    {QStringLiteral("label"), label.isEmpty() ? trigger : label},
+                                    {QStringLiteral("body"), body.toString()}});
+    }
+    return snippets;
+}
+
+QVariantList Backend::snippets() const {
+    // {{cursor}} is where the caret lands; {{date}} and {{time}} are now.
+    static const QByteArray builtIn = R"JSON([
+      {"trigger": "math",    "label": "Inline math",        "body": "${{cursor}}$"},
+      {"trigger": "eq",      "label": "Display equation",   "body": "$$\n{{cursor}}\n$$"},
+      {"trigger": "frac",    "label": "Fraction",           "body": "\\frac{{{cursor}}}{}"},
+      {"trigger": "sum",     "label": "Sum",                "body": "\\sum_{i=1}^{n} {{cursor}}"},
+      {"trigger": "int",     "label": "Integral",           "body": "\\int_{a}^{b} {{cursor}} \\, dx"},
+      {"trigger": "lim",     "label": "Limit",              "body": "\\lim_{x \\to {{cursor}}} "},
+      {"trigger": "align",   "label": "Aligned equations",  "body": "$$\n\\begin{aligned}\n{{cursor}} &= \\\\\n &= \n\\end{aligned}\n$$"},
+      {"trigger": "matrix",  "label": "Matrix",             "body": "\\begin{pmatrix}\n{{cursor}} & \\\\\n & \n\\end{pmatrix}"},
+      {"trigger": "cases",   "label": "Cases",              "body": "\\begin{cases}\n{{cursor}} & \\text{if } \\\\\n & \\text{otherwise}\n\\end{cases}"},
+      {"trigger": "table",   "label": "Table",              "body": "| {{cursor}} |  |\n| --- | --- |\n|  |  |"},
+      {"trigger": "code",    "label": "Code block",         "body": "```{{cursor}}\n\n```"},
+      {"trigger": "todo",    "label": "Task",               "body": "- [ ] {{cursor}}"},
+      {"trigger": "quote",   "label": "Quote",              "body": "> {{cursor}}"},
+      {"trigger": "link",    "label": "Link",               "body": "[{{cursor}}]()"},
+      {"trigger": "image",   "label": "Image",              "body": "![{{cursor}}]()"},
+      {"trigger": "hr",      "label": "Divider",            "body": "---\n{{cursor}}"},
+      {"trigger": "date",    "label": "Today's date",       "body": "{{date}}"},
+      {"trigger": "now",     "label": "Date and time",      "body": "{{date}} {{time}}"}
+    ])JSON";
+    QVariantList merged = parseSnippets(builtIn);
+
+    QFile file(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+               + QStringLiteral("/omawrite/snippets.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return merged;
+    const QVariantList own = parseSnippets(file.readAll());
+    for (const QVariant &snippet : own) {
+        const QString trigger = snippet.toMap().value(QStringLiteral("trigger")).toString();
+        const auto same = std::find_if(merged.begin(), merged.end(), [&trigger](const QVariant &item) {
+            return item.toMap().value(QStringLiteral("trigger")).toString() == trigger;
+        });
+        if (same != merged.end())
+            *same = snippet;
+        else
+            merged.append(snippet);
+    }
+    return merged;
 }
 
 QString Backend::clipboardUrl() const {
@@ -1214,6 +1331,7 @@ void Backend::loadOmarchyTheme() {
     QString selectionForeground;
     QString brightForeground;
     QString lighterBackground;
+    QString magenta;
     QFile file(colorsPath);
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QTextStream in(&file);
@@ -1247,13 +1365,15 @@ void Backend::loadOmarchyTheme() {
                 brightForeground = value;
             else if (key == QStringLiteral("lighter_background"))
                 lighterBackground = value;
+            else if (key == QStringLiteral("magenta"))
+                magenta = value;
         }
     }
 
     const bool wasDark = m_darkMode;
     const QStringList previousColors{m_themeBackground, m_themeForeground, m_themeAccent,
                                      m_themeSelection, m_themeSelectionForeground,
-                                     m_themePanelBackground};
+                                     m_themePanelBackground, m_themeMath};
 
     bool themeIsDark = m_systemDarkMode;
     if (themeMode == QStringLiteral("dark")) {
@@ -1291,6 +1411,9 @@ void Backend::loadOmarchyTheme() {
     m_themeSelectionForeground = m_themeForeground;
     applyColor(m_themeSelectionForeground, brightForeground);
     applyColor(m_themeSelectionForeground, selectionForeground);
+    // Math stands apart from prose in the theme's magenta, or its accent.
+    m_themeMath = m_themeAccent;
+    applyColor(m_themeMath, magenta);
 
     // Omarchy themes name a lighter background for panels like the one code
     // sits on, so use the shade the theme chose. Not every theme sets the key,
@@ -1305,14 +1428,14 @@ void Backend::loadOmarchyTheme() {
 
     if (m_highlighter) {
         m_highlighter->setTheme(m_darkMode, m_themeBackground, m_themeForeground,
-                                m_themeAccent, m_themePanelBackground);
+                                m_themeAccent, m_themePanelBackground, m_themeMath);
     }
 
     if (m_darkMode != wasDark)
         emit darkModeChanged();
     const QStringList colors{m_themeBackground, m_themeForeground, m_themeAccent,
                              m_themeSelection, m_themeSelectionForeground,
-                             m_themePanelBackground};
+                             m_themePanelBackground, m_themeMath};
     if (colors != previousColors)
         emit themeColorsChanged();
 }

@@ -9,6 +9,9 @@
         <file alias="ExternalChangeDialog.qml">ExternalChangeDialog.qml</file>
         <file alias="FontPicker.qml">FontPicker.qml</file>
         <file alias="EditorMutations.js">EditorMutations.js</file>
+        <file alias="SlashCommands.js">SlashCommands.js</file>
+        <file alias="SlashMenu.qml">SlashMenu.qml</file>
+        <file alias="PreviewPane.qml">PreviewPane.qml</file>
         <file alias="fonts/IBMPlexMono-Regular.ttf">../fonts/IBMPlexMono-Regular.ttf</file>
         <file alias="fonts/IBMPlexMono-Italic.ttf">../fonts/IBMPlexMono-Italic.ttf</file>
         <file alias="fonts/IBMPlexMono-Bold.ttf">../fonts/IBMPlexMono-Bold.ttf</file>

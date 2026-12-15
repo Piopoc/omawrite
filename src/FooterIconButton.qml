@@ -73,6 +73,34 @@ Item {
                 context.lineTo(4.5, 9.5);
                 context.lineTo(11.5, 9.5);
                 context.lineTo(11.5, 13.5);
+            } else if (control.iconName === "preview") {
+                // An eye: the document as it reads.
+                context.moveTo(1.5, 8);
+                context.quadraticCurveTo(8, 1, 14.5, 8);
+                context.quadraticCurveTo(8, 15, 1.5, 8);
+                context.closePath();
+                context.moveTo(10.2, 8);
+                context.arc(8, 8, 2.2, 0, Math.PI * 2);
+            } else if (control.iconName === "edit") {
+                // A pencil: back to the source.
+                context.moveTo(2.5, 13.5);
+                context.lineTo(3, 10.5);
+                context.lineTo(10.5, 3);
+                context.lineTo(13, 5.5);
+                context.lineTo(5.5, 13);
+                context.closePath();
+                context.moveTo(9, 4.5);
+                context.lineTo(11.5, 7);
+            } else if (control.iconName === "width") {
+                // Arrows pointing out: the width of the text column.
+                context.moveTo(1.5, 8);
+                context.lineTo(14.5, 8);
+                context.moveTo(4, 5.5);
+                context.lineTo(1.5, 8);
+                context.lineTo(4, 10.5);
+                context.moveTo(12, 5.5);
+                context.lineTo(14.5, 8);
+                context.lineTo(12, 10.5);
             } else if (control.iconName === "font") {
                 context.moveTo(3, 13.5);
                 context.lineTo(8, 2.5);
