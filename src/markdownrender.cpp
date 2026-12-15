@@ -22,6 +22,15 @@ QString cssColor(const QString &value, const QString &fallback) {
                            : fallback;
 }
 
+// The page colour's text at an opacity, as CSS's #rrggbbaa.
+QString cssTint(const QString &value, qreal alpha) {
+    QColor color(value);
+    if (!color.isValid())
+        color = QColor(QStringLiteral("#eeeeee"));
+    return color.name(QColor::HexRgb)
+        + QStringLiteral("%1").arg(qRound(alpha * 255), 2, 16, QLatin1Char('0'));
+}
+
 // A family name is the user's to pick, so keep it from closing the string.
 QString cssFamily(const QString &family) {
     QString cleaned = family;
@@ -93,6 +102,18 @@ mjx-container[display="true"] { margin: 0 !important; }
         .arg(background, foreground, cssFamily(style.fontFamily),
              QString::number(qMax(1, style.fontPixelSize)), width, accent, muted, panel, math);
 
+    // The editor's scroll bar, Qt's Material one: a square 13px thumb on a
+    // 1px inset, in the text colour, shown while scrolling or hovered and
+    // gone 2.45s after. Chromium cannot fade a scroll bar, so it just goes.
+    css += QStringLiteral(R"CSS(
+::-webkit-scrollbar { width: 15px; height: 15px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background-color: transparent; border: 1px solid transparent; background-clip: padding-box; border-radius: 0; }
+html.scroll-active ::-webkit-scrollbar-thumb { background-color: %1; }
+html.scroll-active ::-webkit-scrollbar-thumb:hover { background-color: %2; }
+html.scroll-active ::-webkit-scrollbar-thumb:active { background-color: %3; }
+)CSS").arg(cssTint(foreground, 0.25), cssTint(foreground, 0.5), cssTint(foreground, 0.7));
+
     // md4c writes each equation's TeX as escaped text inside <x-equation>.
     // MathJax only looks inside elements marked for it, so a \( typed in a
     // paragraph stays text.
@@ -139,6 +160,18 @@ function setBody(html) {
   if (window.MathJax && MathJax.typesetClear) MathJax.typesetClear([main]);
   typesetAll();
 }
+// Shows the scroll bar while the page moves or the pointer is over its
+// strip, as the editor's does.
+let scrollIdle = 0;
+function showScrollBar() {
+  document.documentElement.classList.add('scroll-active');
+  clearTimeout(scrollIdle);
+  scrollIdle = setTimeout(() => document.documentElement.classList.remove('scroll-active'), 2450);
+}
+window.addEventListener('scroll', showScrollBar, { passive: true });
+window.addEventListener('mousemove', (event) => {
+  if (event.clientX >= document.documentElement.clientWidth) showScrollBar();
+}, { passive: true });
 function scrollFraction() {
   const range = document.documentElement.scrollHeight - window.innerHeight;
   return range > 0 ? window.scrollY / range : 0;

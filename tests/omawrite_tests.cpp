@@ -24,6 +24,7 @@
 
 #include "backend.h"
 #include "markdownhighlighter.h"
+#include "gitstatus.h"
 #include "markdownrender.h"
 #include "portalfilepicker.h"
 #include "translator.h"
@@ -583,6 +584,123 @@ private slots:
         QVERIFY(!page.contains(QStringLiteral("MathJax =")));
     }
 
+    void readsGitStatus() {
+        static const char raw[] =
+            "# branch.oid 1234\0"
+            "# branch.head main\0"
+            "# branch.upstream origin/main\0"
+            "# branch.ab +2 -1\0"
+            "1 M. N... 100644 100644 100644 aaa bbb notes/today.md\0"
+            "1 .M N... 100644 100644 100644 aaa bbb notes/with space.md\0"
+            "2 R. N... 100644 100644 100644 aaa bbb R100 moved.md\0was.md\0"
+            "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.md\0"
+            "? drafts/\0"
+            "? idea.md\0";
+        const QByteArray porcelain(raw, sizeof(raw) - 1);
+        const GitStatus::State state = GitStatus::parse(porcelain);
+        QVERIFY(state.isRepo);
+        QCOMPARE(state.branch, QStringLiteral("main"));
+        QCOMPARE(state.upstream, QStringLiteral("origin/main"));
+        QCOMPARE(state.ahead, 2);
+        QCOMPARE(state.behind, 1);
+        QCOMPARE(state.staged, 2);
+        QCOMPARE(state.unstaged, 1);
+        QCOMPARE(state.untracked, 2);
+        QCOMPARE(state.conflicts, 1);
+        QCOMPARE(state.files.value(QStringLiteral("notes/with space.md")), QStringLiteral("M"));
+        QCOMPARE(state.files.value(QStringLiteral("moved.md")), QStringLiteral("R"));
+        // A rename's old path is part of its record, not a change of its own.
+        QVERIFY(!state.files.contains(QStringLiteral("was.md")));
+        QCOMPARE(state.files.value(QStringLiteral("both.md")), QStringLiteral("!"));
+        QCOMPARE(state.files.value(QStringLiteral("idea.md")), QStringLiteral("U"));
+
+        const QHash<QString, QString> marked = GitStatus::withFolders(state.files);
+        QCOMPARE(marked.value(QStringLiteral("notes")), QStringLiteral("M"));
+        QCOMPARE(marked.value(QStringLiteral("drafts")), QStringLiteral("U"));
+
+        const GitStatus::State detached = GitStatus::parse(QByteArray("# branch.head (detached)\0", 24));
+        QVERIFY(detached.branch.isEmpty());
+    }
+
+    void marksFoldersWithTheMostPressingChange() {
+        const QHash<QString, QString> marked = GitStatus::withFolders({
+            {QStringLiteral("a/b/new.md"), QStringLiteral("U")},
+            {QStringLiteral("a/b/gone.md"), QStringLiteral("D")},
+            {QStringLiteral("a/edited.md"), QStringLiteral("M")},
+        });
+        QCOMPARE(marked.value(QStringLiteral("a/b")), QStringLiteral("D"));
+        QCOMPARE(marked.value(QStringLiteral("a")), QStringLiteral("D"));
+        QCOMPARE(marked.value(QStringLiteral("a/edited.md")), QStringLiteral("M"));
+    }
+
+    void quotesWordsForTheShell() {
+        QCOMPARE(GitStatus::shellQuote(QStringLiteral("notes.md")), QStringLiteral("notes.md"));
+        QCOMPARE(GitStatus::shellQuote(QStringLiteral("my notes.md")), QStringLiteral("'my notes.md'"));
+        QCOMPARE(GitStatus::shellQuote(QStringLiteral("it's.md")), QStringLiteral("'it'\\''s.md'"));
+        QCOMPARE(GitStatus::shellQuote(QStringLiteral("$(rm).md")), QStringLiteral("'$(rm).md'"));
+    }
+
+    void suggestsGitCommandsForTheState() {
+        const auto commands = [](const QVariantList &list) {
+            QStringList out;
+            for (const QVariant &entry : list)
+                out << entry.toMap().value(QStringLiteral("command")).toString();
+            return out;
+        };
+
+        GitStatus::State none;
+        QCOMPARE(commands(Backend::gitSuggestions(none, QString(), QString())),
+                 QStringList{QStringLiteral("git init")});
+
+        GitStatus::State edited;
+        edited.isRepo = true;
+        edited.branch = QStringLiteral("main");
+        edited.upstream = QStringLiteral("origin/main");
+        edited.unstaged = 1;
+        QStringList list = commands(Backend::gitSuggestions(edited, QStringLiteral("notes.md"), QStringLiteral("M")));
+        QCOMPARE(list.first(), QStringLiteral("git diff -- notes.md"));
+        QVERIFY(list.contains(QStringLiteral("git add -- notes.md")));
+        QVERIFY(list.contains(QStringLiteral("git commit -am \"\"")));
+        QVERIFY(!list.contains(QStringLiteral("git push")));
+
+        GitStatus::State staged = edited;
+        staged.unstaged = 0;
+        staged.staged = 2;
+        staged.ahead = 1;
+        const QVariantList stagedList = Backend::gitSuggestions(staged, QString(), QString());
+        list = commands(stagedList);
+        const int commit = int(list.indexOf(QStringLiteral("git commit -m \"\"")));
+        QVERIFY(commit >= 0);
+        // The caret lands between the quotes, ready for the message.
+        QCOMPARE(stagedList.at(commit).toMap().value(QStringLiteral("caretBack")).toInt(), 1);
+        QVERIFY(list.contains(QStringLiteral("git push")));
+
+        GitStatus::State unpublished = edited;
+        unpublished.upstream.clear();
+        unpublished.branch = QStringLiteral("my branch");
+        list = commands(Backend::gitSuggestions(unpublished, QString(), QString()));
+        QVERIFY(list.contains(QStringLiteral("git push -u origin 'my branch'")));
+
+        GitStatus::State conflicted = edited;
+        conflicted.conflicts = 1;
+        list = commands(Backend::gitSuggestions(conflicted, QString(), QString()));
+        QCOMPARE(list.first(), QStringLiteral("git diff --name-only --diff-filter=U"));
+    }
+
+    void writesTheTerminalSchemeFromFootColours() {
+        const QString scheme = Backend::terminalColorScheme(QStringLiteral(
+            "[main]\nfont=x\n[colors-dark]\nforeground=c0caf5\nbackground=1a1b26\n"
+            "regular1=f7768e\nbright1=ff899d\n# comment\n"));
+        QVERIFY(scheme.contains(QStringLiteral("[Background]\nBold=false\nColor=26,27,38\n")));
+        QVERIFY(scheme.contains(QStringLiteral("[Foreground]\nBold=false\nColor=192,202,245\n")));
+        QVERIFY(scheme.contains(QStringLiteral("[Color1]\nBold=false\nColor=247,118,142\n")));
+        QVERIFY(scheme.contains(QStringLiteral("[Color1Intense]\nBold=false\nColor=255,137,157\n")));
+        // What the theme leaves out comes from xterm's palette.
+        QVERIFY(scheme.contains(QStringLiteral("[Color2]\nBold=false\nColor=0,205,0\n")));
+        QVERIFY(scheme.contains(QStringLiteral("Description=Omarchy")));
+        QVERIFY(Backend::terminalColorScheme(QStringLiteral("[main]\nfont=x\n")).isEmpty());
+    }
+
     void readsSnippets() {
         const QVariantList snippets = Backend::parseSnippets(R"([
             {"trigger": "sig", "body": "Regards,\n{{cursor}}"},
@@ -874,7 +992,7 @@ private slots:
         QVERIFY(editor && searchField && replaceField && replaceButton && replaceAllButton);
 
         editor->setProperty("text", QStringLiteral("foo foo foo"));
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         searchField->setProperty("text", QStringLiteral("foo"));
         replaceField->setProperty("text", QStringLiteral("Foo"));
 
@@ -952,7 +1070,7 @@ private slots:
         QVERIFY(editor && searchField && replaceField && replaceAllButton);
 
         backend.open(QUrl::fromLocalFile(firstPath));
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         searchField->setProperty("text", QStringLiteral("foo"));
         QMetaObject::invokeMethod(window, "flushSearch");
         QCOMPARE(window->property("searchMatches").toList(), QVariantList({0, 8}));
@@ -1133,7 +1251,7 @@ private slots:
 
         // Typing does not search until it pauses.
         editor->setProperty("text", QStringLiteral("foo bar foo"));
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         searchField->setProperty("text", QStringLiteral("f"));
         searchField->setProperty("text", QStringLiteral("fo"));
         QCOMPARE(window->property("searchMatches").toList().size(), 0);
@@ -1180,7 +1298,7 @@ private slots:
         QVERIFY(editor && searchField && replaceField && replaceAllButton);
 
         editor->setProperty("text", QStringLiteral("foo bar foo"));
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         searchField->setProperty("text", QStringLiteral("foo"));
         QTRY_COMPARE(window->property("searchMatches").toList().size(), 2);
 
@@ -1188,7 +1306,7 @@ private slots:
         // so Replace All does not cut at the old query's matches.
         searchField->setProperty("text", QStringLiteral("o"));
         QMetaObject::invokeMethod(window, "closeSearch");
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         replaceField->setProperty("text", QStringLiteral("x"));
         QMetaObject::invokeMethod(replaceAllButton, "clicked");
         QCOMPARE(editor->property("text").toString(), QStringLiteral("fxx bar fxx"));
@@ -1223,14 +1341,14 @@ private slots:
         QObject *replaceField = window->findChild<QObject *>(QStringLiteral("replaceField"));
         QVERIFY(editor && replaceField);
 
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_VERIFY(replaceField->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!window->property("searchOpen").toBool());
 
         // Escape closes the bar from the Replace field itself too.
-        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         QMetaObject::invokeMethod(replaceField, "forceActiveFocus");
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!window->property("searchOpen").toBool());

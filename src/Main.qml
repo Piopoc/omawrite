@@ -37,9 +37,20 @@ ApplicationWindow {
     // window's width less a margin of a few characters.
     readonly property int editorWidth: backend.columnChars > 0
         ? Math.min(Math.round(writerFontMetrics.averageCharacterWidth * backend.columnChars),
-                   Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-                   Math.max(0, width - 48))
-        : Math.max(0, width - 48 - Math.round(writerFontMetrics.averageCharacterWidth * 4))
+                   Math.max(360, contentAreaWidth - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
+                   Math.max(0, contentAreaWidth - 48))
+        : Math.max(0, contentAreaWidth - 48 - Math.round(writerFontMetrics.averageCharacterWidth * 4))
+    // The file tree down the left and the terminal along the bottom.
+    property bool treeOpen: false
+    property bool terminalOpen: false
+    readonly property int treeWidth: Math.min(scaledSize(260), Math.round(width * 0.4))
+    property int terminalHeight: Math.round(height * 0.35)
+    readonly property int contentAreaWidth: width - (treeOpen ? treeWidth : 0)
+    readonly property int contentBottomInset: footerHeight + (terminalOpen ? terminalHeight : 0)
+    // While the terminal has the keyboard, the shell gets the Ctrl keys
+    // (Ctrl+R searches history, Ctrl+K cuts a line), all but Ctrl+J.
+    readonly property bool terminalFocused: terminalLoader.item ? terminalLoader.item.hasFocus : false
+    readonly property bool appShortcuts: !terminalFocused
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -172,6 +183,107 @@ ApplicationWindow {
             previewLoader.item.initialFraction = fraction;
             previewLoader.item.reload();
         });
+    }
+
+    function focusContent() {
+        if (previewMode && previewLoader.item)
+            previewLoader.item.giveFocus();
+        else
+            editor.forceActiveFocus();
+    }
+
+    function toggleTree() {
+        if (treeOpen && treeLoader.item && treeLoader.item.activeFocus === false
+                && !treeHasFocus()) {
+            // Open but not in use: hand it the keyboard rather than close it.
+            treeLoader.item.giveFocus();
+            return;
+        }
+        treeOpen = !treeOpen;
+        if (treeOpen) {
+            treeLoader.active = true;
+            backend.refreshGit();
+            treeLoader.item.giveFocus();
+        } else {
+            focusContent();
+        }
+    }
+
+    function treeHasFocus() {
+        var item = win.activeFocusItem;
+        while (item) {
+            if (item === treeLoader.item)
+                return true;
+            item = item.parent;
+        }
+        return false;
+    }
+
+    // The terminal opens in the saved file's folder; a document never saved
+    // has none yet.
+    function showTerminal() {
+        if (terminalOpen && terminalLoader.item)
+            return true;
+        if (!terminalLoader.item && backend.terminalDirectory.length === 0) {
+            backend.setStatus(qsTr("Save the document to open a terminal in its folder"));
+            return false;
+        }
+        if (searchOpen)
+            closeSearch();
+        terminalLoader.active = true;
+        terminalOpen = true;
+        return terminalLoader.item !== null;
+    }
+
+    function toggleTerminal() {
+        if (terminalOpen) {
+            terminalOpen = false;
+            focusContent();
+            return;
+        }
+        if (showTerminal())
+            terminalLoader.item.giveFocus();
+    }
+
+    function openGitPanel() {
+        backend.refreshGit();
+        gitPanel.commands = backend.gitCommands();
+        gitPanel.open();
+    }
+
+    // A fresh shell needs a moment to show its prompt, or the command would
+    // be echoed before it.
+    function runInTerminal(command, caretBack) {
+        var fresh = !terminalLoader.item;
+        if (!showTerminal())
+            return;
+        if (fresh) {
+            terminalTyping.command = command;
+            terminalTyping.caretBack = caretBack;
+            terminalTyping.restart();
+        } else {
+            terminalLoader.item.type(command, caretBack);
+        }
+    }
+
+    Timer {
+        id: terminalTyping
+        property string command
+        property int caretBack: 0
+        interval: 400
+        onTriggered: {
+            if (terminalLoader.item)
+                terminalLoader.item.type(command, caretBack);
+        }
+    }
+
+    // The tree's marks and the git panel follow what happens in the
+    // terminal and elsewhere while either is in view.
+    Timer {
+        interval: 3000
+        repeat: true
+        running: win.treeOpen || gitPanel.opened
+        onTriggered: backend.refreshGit()
     }
 
     // Leaves the preview first, for the shortcuts that act on the source.
@@ -327,11 +439,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+S"
+        enabled: win.appShortcuts
         onActivated: backend.save()
     }
 
     Shortcut {
-        sequence: "Ctrl+H"
+        sequence: "Ctrl+R"
+        enabled: win.appShortcuts
         onActivated: {
             win.showEditor();
             win.openSearch(true);
@@ -339,45 +453,67 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+H"
+        enabled: win.appShortcuts
+        onActivated: win.openGitPanel()
+    }
+
+    // The one shortcut the terminal does not keep for itself, so it can
+    // always be put away.
+    Shortcut {
+        sequence: "Ctrl+J"
+        onActivated: win.toggleTerminal()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+\\"
+        enabled: win.appShortcuts
+        onActivated: win.toggleTree()
+    }
+
+    Shortcut {
         sequence: "Ctrl+E"
+        enabled: win.appShortcuts
         onActivated: win.togglePreview()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+W"
+        enabled: win.appShortcuts
         onActivated: backend.cycleColumnWidth()
     }
 
     Shortcut {
         sequence: "Ctrl+B"
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.wrapSelection("**")
     }
 
     Shortcut {
         sequence: "Ctrl+I"
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.wrapSelection("*")
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+X"
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.wrapSelection("~~")
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.insertLink()
     }
 
     Shortcut {
         sequences: ["Ctrl+?", "Ctrl+/", "F1"]
+        enabled: win.appShortcuts
         onActivated: shortcutsDialog.open()
     }
 
@@ -385,65 +521,75 @@ ApplicationWindow {
         // Ctrl++ is a different shortcut to Qt, not a shifted Ctrl+=, and it is
         // the only one a layout that puts + on its own key can reach.
         sequences: ["Ctrl+=", "Ctrl++"]
+        enabled: win.appShortcuts
         onActivated: backend.increaseTextSize()
     }
 
     Shortcut {
         sequence: "Ctrl+-"
+        enabled: win.appShortcuts
         onActivated: backend.decreaseTextSize()
     }
 
     Shortcut {
         sequence: "Ctrl+0"
+        enabled: win.appShortcuts
         onActivated: backend.resetTextSize()
     }
 
     Shortcut {
         sequence: "Ctrl+O"
+        enabled: win.appShortcuts
         onActivated: backend.openDialog()
     }
 
     Shortcut {
         sequence: "Ctrl+N"
+        enabled: win.appShortcuts
         onActivated: backend.newWindow()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+S"
+        enabled: win.appShortcuts
         onActivated: backend.saveAsDialog()
     }
 
     Shortcut {
         sequence: "Ctrl+P"
+        enabled: win.appShortcuts
         onActivated: backend.printDocument()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+C"
+        enabled: win.appShortcuts
         onActivated: backend.copyAsHtml()
     }
 
     Shortcut {
         sequences: ["Meta+F", "F11"]
+        enabled: win.appShortcuts
         onActivated: toggleFullScreen()
     }
 
     Shortcut {
         sequence: "Ctrl+Z"
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.WindowShortcut
-        enabled: !win.previewMode
+        enabled: !win.previewMode && win.appShortcuts
         onActivated: editor.redo()
     }
 
     Shortcut {
         sequence: "Ctrl+F"
+        enabled: win.appShortcuts
         onActivated: {
             win.showEditor();
             win.openSearch(false);
@@ -452,7 +598,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+G"
-        enabled: win.searchOpen
+        enabled: win.searchOpen && win.appShortcuts
         onActivated: win.moveSearch(1)
     }
 
@@ -469,7 +615,13 @@ ApplicationWindow {
                 filePicker.saveFile(suggestedUrl);
         }
 
+        function onGitChanged() {
+            if (gitPanel.opened)
+                gitPanel.commands = backend.gitCommands();
+        }
+
         function onSaveSucceeded() {
+            backend.refreshGit();
             // Only a save the writer chose in the prompt carries out the
             // pending close or open, never an auto-save that lands meanwhile.
             const confirmed = win.awaitingPendingSave;
@@ -610,13 +762,13 @@ ApplicationWindow {
             objectName: "editorScroll"
             anchors.fill: parent
             visible: !win.previewMode
-            anchors.leftMargin: 24
+            anchors.leftMargin: 24 + (win.treeOpen ? win.treeWidth : 0)
             anchors.rightMargin: 24
             // Inset the scrolling area by the footer strip at both ends, so
             // scrolled text never runs under the footer buttons, status, or
             // word count, and stops just as far short of the top edge.
             anchors.topMargin: win.footerHeight
-            anchors.bottomMargin: win.footerHeight
+            anchors.bottomMargin: win.contentBottomInset
             clip: true
             contentWidth: width
             contentHeight: Math.max(height, editor.y + editor.implicitHeight + 220)
@@ -1324,8 +1476,9 @@ ApplicationWindow {
             objectName: "previewLoader"
             property real startFraction: 0
             anchors.fill: parent
+            anchors.leftMargin: win.treeOpen ? win.treeWidth : 0
             anchors.topMargin: win.footerHeight
-            anchors.bottomMargin: win.footerHeight
+            anchors.bottomMargin: win.contentBottomInset
             active: false
             visible: win.previewMode
             source: "PreviewPane.qml"
@@ -1335,6 +1488,113 @@ ApplicationWindow {
                 item.initialFraction = startFraction;
                 if (win.previewMode)
                     item.giveFocus();
+            }
+        }
+
+        Loader {
+            id: treeLoader
+            objectName: "treeLoader"
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: win.footerHeight
+            width: win.treeWidth
+            active: false
+            visible: win.treeOpen
+            source: "FileTree.qml"
+            onLoaded: {
+                item.fileModel = backend.fileModel;
+                item.rootPath = Qt.binding(function() { return backend.treeRoot; });
+                item.gitFiles = Qt.binding(function() { return backend.gitFiles; });
+                item.currentFile = Qt.binding(function() {
+                    return backend.fileUrl.toString().length > 0 && backend.fileUrl.toString().indexOf("file://") === 0
+                        ? decodeURIComponent(backend.fileUrl.toString().slice(7)) : "";
+                });
+                item.textScale = Qt.binding(function() { return win.textScale; });
+                item.fontFamily = Qt.binding(function() { return backend.editorFont; });
+                item.panelColor = Qt.binding(function() { return win.panelColor; });
+                item.textColor = Qt.binding(function() { return win.textColor; });
+                item.mutedColor = Qt.binding(function() { return win.mutedColor; });
+                item.accentColor = Qt.binding(function() { return backend.themeAccent; });
+                item.borderColor = Qt.binding(function() { return Qt.alpha(win.textColor, 0.08); });
+                item.addedColor = Qt.binding(function() { return backend.themePalette.green || "#7fbf7f"; });
+                item.modifiedColor = Qt.binding(function() { return backend.themePalette.yellow || "#e5c07b"; });
+                item.deletedColor = Qt.binding(function() { return backend.themePalette.red || "#e06c75"; });
+                item.renamedColor = Qt.binding(function() { return backend.themePalette.blue || "#61afef"; });
+                item.fileActivated.connect(function(path) {
+                    if (backend.opensHere(path))
+                        win.requestOpen("file://" + path);
+                    else
+                        Qt.openUrlExternally("file://" + path);
+                });
+                item.leaveRequested.connect(win.focusContent);
+            }
+        }
+
+        Loader {
+            id: terminalLoader
+            objectName: "terminalLoader"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: win.treeOpen ? win.treeWidth : 0
+            anchors.bottomMargin: win.footerHeight
+            height: win.terminalHeight
+            active: false
+            visible: win.terminalOpen
+            source: "TerminalPane.qml"
+            onLoaded: {
+                item.workingDirectory = backend.terminalDirectory;
+                item.fontFamily = backend.terminalFont;
+                item.fontPixelSize = Qt.binding(function() { return win.scaledSize(14); });
+                item.pageColor = Qt.binding(function() { return win.pageColor; });
+                item.borderColor = Qt.binding(function() { return Qt.alpha(win.textColor, 0.12); });
+                // Typing exit closes the pane, and the next Ctrl+J starts over.
+                item.finished.connect(function() {
+                    win.terminalOpen = false;
+                    terminalLoader.active = false;
+                    win.focusContent();
+                });
+            }
+
+            // Drag the top edge to make the terminal taller or shorter.
+            MouseArea {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 6
+                cursorShape: Qt.SizeVerCursor
+                property real startY: 0
+                property int startHeight: 0
+                onPressed: function(mouse) {
+                    startY = mapToItem(null, 0, mouse.y).y;
+                    startHeight = win.terminalHeight;
+                }
+                onPositionChanged: function(mouse) {
+                    var y = mapToItem(null, 0, mouse.y).y;
+                    win.terminalHeight = Math.max(win.scaledSize(80),
+                        Math.min(win.height - win.footerHeight * 2 - win.scaledSize(120),
+                                 startHeight + startY - y));
+                }
+            }
+        }
+
+        GitPanel {
+            id: gitPanel
+            textScale: win.textScale
+            fontFamily: backend.editorFont
+            summary: backend.gitSummary
+            panelColor: win.panelColor
+            textColor: win.textColor
+            mutedColor: win.mutedColor
+            highlightColor: backend.themeAccent
+            highlightTextColor: backend.themeAccentForeground
+            containerWidth: win.width
+            containerHeight: win.height
+            onChosen: function(command, caretBack) { win.runInTerminal(command, caretBack); }
+            onClosed: {
+                if (!win.terminalFocused)
+                    win.focusContent();
             }
         }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QModelIndex>
 #include <QObject>
 #include <QPointer>
 #include <QByteArray>
@@ -12,11 +13,15 @@
 #include <QVariantList>
 #include <memory>
 
+#include "gitstatus.h"
+
 class MarkdownHighlighter;
 class QFont;
 class QTextDocument;
 class QWindow;
 class QLockFile;
+class QFileSystemModel;
+class QProcess;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -35,7 +40,20 @@ class Backend : public QObject {
     Q_PROPERTY(QString themeSelectionForeground READ themeSelectionForeground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString themePanelBackground READ themePanelBackground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString themeMath READ themeMath NOTIFY themeColorsChanged)
+    // The theme's terminal colours by name: red, green, yellow, blue.
+    Q_PROPERTY(QVariantMap themePalette READ themePalette NOTIFY themeColorsChanged)
     Q_PROPERTY(int columnChars READ columnChars NOTIFY columnCharsChanged)
+    // The folder the file tree shows: the repository the file is in, or its
+    // own folder; empty for a document never saved.
+    Q_PROPERTY(QString treeRoot READ treeRoot NOTIFY treeRootChanged)
+    Q_PROPERTY(bool inGitRepo READ inGitRepo NOTIFY treeRootChanged)
+    // Absolute path to its git code, folders included; see GitStatus.
+    Q_PROPERTY(QVariantMap gitFiles READ gitFiles NOTIFY gitChanged)
+    Q_PROPERTY(QVariantMap gitSummary READ gitSummary NOTIFY gitChanged)
+    Q_PROPERTY(QObject *fileModel READ fileModel CONSTANT)
+    // Where the terminal starts: the saved file's folder, or empty.
+    Q_PROPERTY(QString terminalDirectory READ terminalDirectory NOTIFY fileUrlChanged)
+    Q_PROPERTY(QString terminalFont READ terminalFont CONSTANT)
     Q_PROPERTY(QString editorFont READ editorFont WRITE setEditorFont NOTIFY editorFontChanged)
     Q_PROPERTY(QStringList availableFonts READ availableFonts CONSTANT)
 
@@ -64,9 +82,29 @@ public:
     QString themePanelBackground() const { return m_themePanelBackground; }
     QString themeSelectionForeground() const { return m_themeSelectionForeground; }
     QString themeMath() const { return m_themeMath; }
+    QVariantMap themePalette() const { return m_themePalette; }
     // How many characters a line of text may hold; 0 runs the window's width.
     int columnChars() const { return m_columnChars; }
     static QVariantList parseSnippets(const QByteArray &json);
+    QString treeRoot() const { return m_treeRoot; }
+    bool inGitRepo() const { return !m_repoRoot.isEmpty(); }
+    QVariantMap gitFiles() const { return m_gitFiles; }
+    QVariantMap gitSummary() const;
+    QObject *fileModel();
+    QString terminalDirectory() const;
+    QString terminalFont() const;
+    // The commands the git panel offers for a state, best first, each
+    // {command, description, caretBack}: caretBack is how far the caret
+    // steps back from the end, into the quotes of a commit message.
+    // fileArgument is the open file as the terminal names it, or empty.
+    static QVariantList gitSuggestions(const GitStatus::State &state,
+                                       const QString &fileArgument, const QString &fileCode);
+    // A Konsole colour scheme from an Omarchy theme's foot.ini, or empty
+    // when it names no colours.
+    static QString terminalColorScheme(const QString &footIni);
+    // Holds QMLTermWidget/color-schemes/Omarchy.colorscheme; added to the
+    // QML import path, it is where the terminal finds the theme.
+    static QString terminalImportPath();
     QString editorFont() const { return m_editorFont; }
     void setEditorFont(const QString &family);
     QStringList availableFonts() const;
@@ -107,6 +145,16 @@ public:
     // The slash commands: the built-in ones, then the user's own from
     // ~/.config/omawrite/snippets.json, which replace any of the same trigger.
     Q_INVOKABLE QVariantList snippets() const;
+    // Reads `git status` again, off the UI thread; gitChanged follows when
+    // anything moved.
+    Q_INVOKABLE void refreshGit();
+    Q_INVOKABLE QVariantList gitCommands() const;
+    // Whether a file in the tree opens here rather than in another app.
+    Q_INVOKABLE bool opensHere(const QString &path) const;
+    Q_INVOKABLE bool isDirectory(const QString &path) const;
+    // The file model's index for a path, and the path at an index.
+    Q_INVOKABLE QModelIndex fileIndex(const QString &path);
+    Q_INVOKABLE QString filePathAt(const QModelIndex &index);
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString clipboardText() const;
@@ -139,6 +187,8 @@ signals:
     void themeColorsChanged();
     void editorFontChanged();
     void columnCharsChanged();
+    void treeRootChanged();
+    void gitChanged();
     void saveFailed();
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
@@ -223,7 +273,17 @@ private:
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
     QString m_themeMath;
+    QVariantMap m_themePalette;
     int m_columnChars = 65;
+    void updateTreeRoot();
+    void writeTerminalScheme();
+    QString m_repoRoot;
+    QString m_treeRoot;
+    GitStatus::State m_gitState;
+    QVariantMap m_gitFiles;
+    QPointer<QProcess> m_gitProcess;
+    bool m_gitAgain = false;
+    QFileSystemModel *m_fileModel = nullptr;
     QString m_editorFont;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;

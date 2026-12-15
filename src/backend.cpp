@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemModel>
+#include <QProcessEnvironment>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -269,7 +271,14 @@ Backend::Backend(QObject *parent) : QObject(parent) {
             qOverload<>(&QTimer::start));
 }
 
-Backend::~Backend() = default;
+Backend::~Backend() {
+    // A git status still running has nothing left to report to.
+    if (m_gitProcess) {
+        m_gitProcess->disconnect(this);
+        m_gitProcess->kill();
+        m_gitProcess->waitForFinished(500);
+    }
+}
 
 void Backend::setParentWindow(QWindow *window) {
     m_parentWindow = window;
@@ -1063,6 +1072,7 @@ void Backend::setFileUrl(const QUrl &url) {
 
     m_fileUrl = url;
     emit fileUrlChanged();
+    updateTreeRoot();
 }
 
 void Backend::setModified(bool modified) {
@@ -1332,6 +1342,7 @@ void Backend::loadOmarchyTheme() {
     QString brightForeground;
     QString lighterBackground;
     QString magenta;
+    QVariantMap palette;
     QFile file(colorsPath);
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QTextStream in(&file);
@@ -1367,6 +1378,10 @@ void Backend::loadOmarchyTheme() {
                 lighterBackground = value;
             else if (key == QStringLiteral("magenta"))
                 magenta = value;
+            if ((key == QStringLiteral("red") || key == QStringLiteral("green")
+                    || key == QStringLiteral("yellow") || key == QStringLiteral("blue"))
+                    && QColor(value).isValid())
+                palette.insert(key, value);
         }
     }
 
@@ -1436,8 +1451,11 @@ void Backend::loadOmarchyTheme() {
     const QStringList colors{m_themeBackground, m_themeForeground, m_themeAccent,
                              m_themeSelection, m_themeSelectionForeground,
                              m_themePanelBackground, m_themeMath};
-    if (colors != previousColors)
+    const bool paletteChanged = palette != m_themePalette;
+    m_themePalette = palette;
+    if (colors != previousColors || paletteChanged)
         emit themeColorsChanged();
+    writeTerminalScheme();
 }
 
 void Backend::watchOmarchyTheme() {
@@ -1609,4 +1627,270 @@ void Backend::reapplyTypographyToChange() {
     cursor.mergeBlockFormat(lineHeightFormat());
     cursor.endEditBlock();
     m_formattingTypography = false;
+}
+
+// ---- The file tree, git, and the terminal ------------------------------
+
+void Backend::updateTreeRoot() {
+    const QString folder = m_fileUrl.isLocalFile()
+        ? QFileInfo(m_fileUrl.toLocalFile()).absolutePath()
+        : QString();
+    QString repo;
+    if (!folder.isEmpty()) {
+        QProcess git;
+        git.start(QStringLiteral("git"), {QStringLiteral("-C"), folder,
+                                          QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")});
+        if (git.waitForFinished(2000) && git.exitStatus() == QProcess::NormalExit
+                && git.exitCode() == 0)
+            repo = QString::fromUtf8(git.readAllStandardOutput()).trimmed();
+    }
+    const QString root = repo.isEmpty() ? folder : repo;
+    if (repo == m_repoRoot && root == m_treeRoot)
+        return;
+
+    m_repoRoot = repo;
+    m_treeRoot = root;
+    if (m_fileModel && !root.isEmpty())
+        m_fileModel->setRootPath(root);
+    m_gitState = GitStatus::State();
+    m_gitFiles.clear();
+    emit treeRootChanged();
+    emit gitChanged();
+    refreshGit();
+}
+
+void Backend::refreshGit() {
+    if (m_repoRoot.isEmpty())
+        return;
+    // One status at a time; a request meanwhile runs once it is done.
+    if (m_gitProcess) {
+        m_gitAgain = true;
+        return;
+    }
+
+    auto *git = new QProcess(this);
+    m_gitProcess = git;
+    // A status run in the background must never hold the index lock that a
+    // commit typed in the terminal needs.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("GIT_OPTIONAL_LOCKS"), QStringLiteral("0"));
+    git->setProcessEnvironment(environment);
+    const QString root = m_repoRoot;
+
+    const auto done = [this, git]() {
+        git->deleteLater();
+        m_gitProcess = nullptr;
+        if (m_gitAgain) {
+            m_gitAgain = false;
+            refreshGit();
+        }
+    };
+    connect(git, &QProcess::finished, this,
+            [this, git, root, done](int exitCode, QProcess::ExitStatus status) {
+        if (status == QProcess::NormalExit && exitCode == 0 && root == m_repoRoot) {
+            const GitStatus::State state = GitStatus::parse(git->readAllStandardOutput());
+            if (!(state == m_gitState)) {
+                m_gitState = state;
+                QVariantMap files;
+                const QHash<QString, QString> marked = GitStatus::withFolders(state.files);
+                for (auto it = marked.cbegin(); it != marked.cend(); ++it)
+                    files.insert(QDir(root).filePath(it.key()), it.value());
+                m_gitFiles = files;
+                emit gitChanged();
+            }
+        }
+        done();
+    });
+    connect(git, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            done();
+    });
+    git->start(QStringLiteral("git"), {QStringLiteral("-C"), root, QStringLiteral("status"),
+                                       QStringLiteral("--porcelain=v2"), QStringLiteral("--branch"),
+                                       QStringLiteral("-z")});
+}
+
+QVariantMap Backend::gitSummary() const {
+    return {{QStringLiteral("isRepo"), !m_repoRoot.isEmpty()},
+            {QStringLiteral("branch"), m_gitState.branch},
+            {QStringLiteral("upstream"), m_gitState.upstream},
+            {QStringLiteral("ahead"), m_gitState.ahead},
+            {QStringLiteral("behind"), m_gitState.behind},
+            {QStringLiteral("staged"), m_gitState.staged},
+            {QStringLiteral("unstaged"), m_gitState.unstaged},
+            {QStringLiteral("untracked"), m_gitState.untracked},
+            {QStringLiteral("conflicts"), m_gitState.conflicts}};
+}
+
+QObject *Backend::fileModel() {
+    if (!m_fileModel) {
+        m_fileModel = new QFileSystemModel(this);
+        m_fileModel->setReadOnly(true);
+        // Hidden files stay hidden, .git among them.
+        m_fileModel->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
+        if (!m_treeRoot.isEmpty())
+            m_fileModel->setRootPath(m_treeRoot);
+    }
+    return m_fileModel;
+}
+
+QString Backend::terminalDirectory() const {
+    return m_fileUrl.isLocalFile() ? QFileInfo(m_fileUrl.toLocalFile()).absolutePath() : QString();
+}
+
+QString Backend::terminalFont() const {
+    // The desktop's monospace family, which `omarchy font set` chooses.
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+}
+
+bool Backend::opensHere(const QString &path) const {
+    static const QStringList suffixes{QStringLiteral("md"), QStringLiteral("markdown"),
+                                      QStringLiteral("mdown"), QStringLiteral("mkd"),
+                                      QStringLiteral("txt"), QStringLiteral("text")};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+bool Backend::isDirectory(const QString &path) const {
+    return QFileInfo(path).isDir();
+}
+
+QModelIndex Backend::fileIndex(const QString &path) {
+    fileModel();
+    return m_fileModel->index(path);
+}
+
+QString Backend::filePathAt(const QModelIndex &index) {
+    fileModel();
+    return m_fileModel->filePath(index);
+}
+
+QVariantList Backend::gitCommands() const {
+    GitStatus::State state = m_gitState;
+    state.isRepo = !m_repoRoot.isEmpty();
+    QString file;
+    QString code;
+    if (m_fileUrl.isLocalFile()) {
+        const QString path = QFileInfo(m_fileUrl.toLocalFile()).absoluteFilePath();
+        // The terminal opens in the file's folder, so its bare name finds it.
+        file = GitStatus::shellQuote(QFileInfo(path).fileName());
+        code = m_gitFiles.value(path).toString();
+    }
+    return gitSuggestions(state, file, code);
+}
+
+QVariantList Backend::gitSuggestions(const GitStatus::State &state, const QString &fileArgument,
+                                     const QString &fileCode) {
+    QVariantList list;
+    const auto add = [&list](const QString &command, const QString &description, int caretBack = 0) {
+        list.append(QVariantMap{{QStringLiteral("command"), command},
+                                {QStringLiteral("description"), description},
+                                {QStringLiteral("caretBack"), caretBack}});
+    };
+
+    if (!state.isRepo) {
+        add(QStringLiteral("git init"), tr("Start a repository in this folder"));
+        return list;
+    }
+
+    if (state.conflicts > 0) {
+        add(QStringLiteral("git diff --name-only --diff-filter=U"), tr("List the files in conflict"));
+        add(QStringLiteral("git merge --abort"), tr("Give up the merge and go back"));
+    }
+    if (!fileArgument.isEmpty() && !fileCode.isEmpty()) {
+        if (fileCode != QLatin1String("U"))
+            add(QStringLiteral("git diff -- ") + fileArgument, tr("See what changed in this file"));
+        add(QStringLiteral("git add -- ") + fileArgument, tr("Stage this file"));
+    }
+    if (state.unstaged + state.untracked > 0)
+        add(QStringLiteral("git add -A"), tr("Stage every change"));
+    if (state.staged > 0) {
+        add(QStringLiteral("git commit -m \"\""), tr("Commit what is staged"), 1);
+        add(QStringLiteral("git diff --staged"), tr("See what the next commit holds"));
+    } else if (state.unstaged > 0) {
+        add(QStringLiteral("git commit -am \"\""), tr("Commit every change to tracked files"), 1);
+    }
+    if (!state.branch.isEmpty() && state.upstream.isEmpty())
+        add(QStringLiteral("git push -u origin ") + GitStatus::shellQuote(state.branch),
+            tr("Publish this branch"));
+    else if (state.ahead > 0)
+        add(QStringLiteral("git push"), tr("Send %n commits upstream", "", state.ahead));
+    if (state.behind > 0)
+        add(QStringLiteral("git pull --rebase"), tr("Bring in %n commits from upstream", "", state.behind));
+    add(QStringLiteral("git status"), tr("Show the state of the repository"));
+    add(QStringLiteral("git log --oneline --graph -15"), tr("Show recent history"));
+    if (!state.upstream.isEmpty())
+        add(QStringLiteral("git fetch"), tr("Check upstream for new commits"));
+    if (state.staged + state.unstaged > 0)
+        add(QStringLiteral("git stash"), tr("Set the changes aside"));
+    add(QStringLiteral("git switch -c "), tr("Start a new branch"));
+    add(QStringLiteral("git switch -"), tr("Go back to the previous branch"));
+    return list;
+}
+
+QString Backend::terminalColorScheme(const QString &footIni) {
+    QHash<QString, QColor> colors;
+    bool inColors = false;
+    const QStringList lines = footIni.split(QLatin1Char('\n'));
+    for (const QString &raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.startsWith(QLatin1Char('['))) {
+            // [colors] in older foot, [colors-dark] or [colors-light] now.
+            inColors = line.startsWith(QLatin1String("[colors"));
+            continue;
+        }
+        const int equals = line.indexOf(QLatin1Char('='));
+        if (!inColors || equals < 0 || line.startsWith(QLatin1Char('#')))
+            continue;
+        const QString key = line.left(equals).trimmed();
+        const QColor color(QLatin1Char('#') + line.mid(equals + 1).trimmed());
+        if (color.isValid() && !colors.contains(key))
+            colors.insert(key, color);
+    }
+    if (!colors.contains(QStringLiteral("foreground")) || !colors.contains(QStringLiteral("background")))
+        return {};
+
+    // xterm's palette stands in for whatever the theme leaves out.
+    static const char *const fallback[16] = {
+        "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
+        "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"};
+    const auto entry = [](const QString &name, const QColor &color) {
+        return QStringLiteral("[%1]\nBold=false\nColor=%2,%3,%4\nTransparency=false\n\n")
+            .arg(name).arg(color.red()).arg(color.green()).arg(color.blue());
+    };
+    const QColor foreground = colors.value(QStringLiteral("foreground"));
+    const QColor background = colors.value(QStringLiteral("background"));
+    QString scheme = entry(QStringLiteral("Background"), background)
+        + entry(QStringLiteral("BackgroundIntense"), background)
+        + entry(QStringLiteral("Foreground"), foreground)
+        + entry(QStringLiteral("ForegroundIntense"), colors.value(QStringLiteral("bright7"), foreground));
+    for (int i = 0; i < 8; ++i) {
+        scheme += entry(QStringLiteral("Color%1").arg(i),
+                        colors.value(QStringLiteral("regular%1").arg(i), QColor(fallback[i])));
+        scheme += entry(QStringLiteral("Color%1Intense").arg(i),
+                        colors.value(QStringLiteral("bright%1").arg(i), QColor(fallback[i + 8])));
+    }
+    return scheme + QStringLiteral("[General]\nDescription=Omarchy\nOpacity=1\n");
+}
+
+QString Backend::terminalImportPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/qml");
+}
+
+void Backend::writeTerminalScheme() {
+    QFile foot(QDir::homePath() + QStringLiteral("/.local/state/omarchy/current/theme/foot.ini"));
+    QString scheme;
+    if (foot.open(QIODevice::ReadOnly | QIODevice::Text))
+        scheme = terminalColorScheme(QString::fromUtf8(foot.readAll()));
+    // A theme without foot colours still gets its page and text colours.
+    if (scheme.isEmpty()) {
+        scheme = terminalColorScheme(QStringLiteral("[colors]\nforeground=%1\nbackground=%2\n")
+                                         .arg(m_themeForeground.mid(1), m_themeBackground.mid(1)));
+    }
+    const QString folder = terminalImportPath() + QStringLiteral("/QMLTermWidget/color-schemes");
+    QDir().mkpath(folder);
+    QSaveFile file(folder + QStringLiteral("/Omarchy.colorscheme"));
+    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        file.write(scheme.toUtf8());
+        file.commit();
+    }
 }

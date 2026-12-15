@@ -83,6 +83,9 @@ int main(int argc, char *argv[]) {
     });
 
     QQmlApplicationEngine engine;
+    // The terminal reads its colour schemes from a QMLTermWidget folder on
+    // the import path, where the backend writes the Omarchy theme's.
+    engine.addImportPath(Backend::terminalImportPath());
     QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
                      [](const QList<QQmlError> &warnings) {
         for (const QQmlError &warning : warnings)
