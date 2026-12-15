@@ -752,6 +752,21 @@ private slots:
         QSettings().remove(QStringLiteral("editor/columnChars"));
     }
 
+    void readsTheTouchpadScrollFactor() {
+        const QString key = QStringLiteral("editor/touchpadScrollFactor");
+        QSettings().remove(key);
+        QCOMPARE(Backend().touchpadScrollFactor(), 2.0);
+        QSettings().setValue(key, 3.5);
+        QCOMPARE(Backend().touchpadScrollFactor(), 3.5);
+        // Out of reason is held to the nearest sensible speed, and nonsense
+        // leaves the default.
+        QSettings().setValue(key, 100);
+        QCOMPARE(Backend().touchpadScrollFactor(), 8.0);
+        QSettings().setValue(key, QStringLiteral("fast"));
+        QCOMPARE(Backend().touchpadScrollFactor(), 2.0);
+        QSettings().remove(key);
+    }
+
     void findsStrikethroughOutsideCode() {
         const auto markup = MarkdownHighlighter::inlineMarkup(QStringLiteral("a ~~gone~~ b"));
         QCOMPARE(markup.size(), 1);

@@ -893,8 +893,11 @@ ApplicationWindow {
                     }
 
                     scrollLinger.restart();
+                    // Pixel for pixel, the text crawls under the fingers
+                    // next to the preview, which Chromium scrolls faster.
                     if (wheel.pixelDelta.y !== 0)
-                        editorFlick.scrollTo(editorFlick.clampContentY(editorFlick.contentY - wheel.pixelDelta.y));
+                        editorFlick.scrollTo(editorFlick.clampContentY(
+                            editorFlick.contentY - wheel.pixelDelta.y * backend.touchpadScrollFactor));
                     else
                         editorFlick.scrollByWheel(wheel);
                     wheel.accepted = true;

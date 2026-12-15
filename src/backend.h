@@ -43,6 +43,9 @@ class Backend : public QObject {
     // The theme's terminal colours by name: red, green, yellow, blue.
     Q_PROPERTY(QVariantMap themePalette READ themePalette NOTIFY themeColorsChanged)
     Q_PROPERTY(int columnChars READ columnChars NOTIFY columnCharsChanged)
+    // How far the text moves for each pixel two fingers move on a
+    // touchpad; editor/touchpadScrollFactor in the settings, 2 by default.
+    Q_PROPERTY(qreal touchpadScrollFactor READ touchpadScrollFactor CONSTANT)
     // The folder the file tree shows: the repository the file is in, or its
     // own folder; empty for a document never saved.
     Q_PROPERTY(QString treeRoot READ treeRoot NOTIFY treeRootChanged)
@@ -86,6 +89,7 @@ public:
     // How many characters a line of text may hold; 0 runs the window's width.
     int columnChars() const { return m_columnChars; }
     static QVariantList parseSnippets(const QByteArray &json);
+    qreal touchpadScrollFactor() const;
     QString treeRoot() const { return m_treeRoot; }
     bool inGitRepo() const { return !m_repoRoot.isEmpty(); }
     QVariantMap gitFiles() const { return m_gitFiles; }

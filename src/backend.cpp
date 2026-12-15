@@ -1734,6 +1734,12 @@ QObject *Backend::fileModel() {
     return m_fileModel;
 }
 
+qreal Backend::touchpadScrollFactor() const {
+    bool ok = false;
+    const qreal factor = QSettings().value(QStringLiteral("editor/touchpadScrollFactor"), 2.0).toDouble(&ok);
+    return ok ? qBound<qreal>(0.25, factor, 8.0) : 2.0;
+}
+
 QString Backend::terminalDirectory() const {
     return m_fileUrl.isLocalFile() ? QFileInfo(m_fileUrl.toLocalFile()).absolutePath() : QString();
 }
