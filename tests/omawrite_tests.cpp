@@ -20,6 +20,7 @@
 #include <QMimeData>
 #include <private/qguiapplication_p.h>
 #include <qpa/qplatformtheme.h>
+#include <qpa/qwindowsysteminterface.h>
 #include "cli.h"
 
 #include "backend.h"
@@ -602,6 +603,31 @@ private slots:
         const int caret = editor->property("cursorPosition").toInt();
         QVERIFY(caret > 0);
         QCOMPARE(text.at(caret - 1), QLatin1Char('\n'));
+    }
+
+    void redrawsAWindowComingBackIntoSight() {
+        Backend backend;
+        const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        backend.setParentWindow(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QTest::qWait(300);
+
+        // Out of sight, as on another workspace, then back: the window
+        // draws again on its own for a while, not once.
+        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(window, QRegion());
+        QTest::qWait(100);
+        QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QRect(QPoint(), window->size()));
+        QTest::qWait(600);
+        QVERIFY2(frames.count() >= 3, qPrintable(QString::number(frames.count())));
     }
 
     void rendersLatexBlocks() {

@@ -66,6 +66,7 @@ public:
     ~Backend() override;
 
     void setParentWindow(QWindow *window);
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
     QUrl fileUrl() const { return m_fileUrl; }
     QString fileName() const;

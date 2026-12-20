@@ -17,6 +17,8 @@
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QQuickItem>
+#include <QQuickWindow>
+#include <QTimer>
 #include <QQuickTextDocument>
 #include <QRegularExpression>
 #include <QScreen>
@@ -283,7 +285,26 @@ Backend::~Backend() {
 }
 
 void Backend::setParentWindow(QWindow *window) {
+    if (m_parentWindow)
+        m_parentWindow->removeEventFilter(this);
     m_parentWindow = window;
+    if (window)
+        window->installEventFilter(this);
+}
+
+bool Backend::eventFilter(QObject *watched, QEvent *event) {
+    // Hyprland suspends a window on a workspace out of sight, and Qt then
+    // gives up its surface. Coming back, Qt draws on the new surface at
+    // once, before the compositor shows it, and those first frames come
+    // out black; nothing draws again until an input changes something. So
+    // the window draws a few more frames while it settles.
+    if (event->type() == QEvent::Expose && watched == m_parentWindow && m_parentWindow->isExposed()) {
+        if (auto *window = qobject_cast<QQuickWindow *>(m_parentWindow.data())) {
+            for (const int delay : {50, 150, 400})
+                QTimer::singleShot(delay, window, [window] { window->update(); });
+        }
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 // The name an untitled document goes by, which a save suggests too.
