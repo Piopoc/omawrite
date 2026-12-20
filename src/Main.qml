@@ -164,10 +164,25 @@ ApplicationWindow {
             previewLoader.item.scrollFraction(function(fraction) {
                 var range = editorFlick.contentHeight - editorFlick.height;
                 editorFlick.scrollTo(Math.max(0, range) * fraction);
+                placeCaretInView();
             });
         }
         previewMode = false;
         editor.forceActiveFocus();
+    }
+
+    // The editor comes back where the preview was read, which may be far
+    // from the caret: then the caret moves to the first line in sight, or
+    // it would blink off screen until the next key scrolled back to it.
+    function placeCaretInView() {
+        var margin = win.editorFontPixelSize * 2;
+        var top = editor.y + editor.cursorRectangle.y - editorFlick.contentY;
+        if (top >= 0 && top + editor.cursorRectangle.height <= editorFlick.height)
+            return;
+        // A line lower than the margin ensureCursorVisible keeps: the line
+        // holding that point starts below the margin, so nothing scrolls.
+        editor.cursorPosition = editor.positionAt(
+                0, editorFlick.contentY - editor.y + margin + editor.cursorRectangle.height);
     }
 
     // A LaTeX drawing made in the background shows as soon as it is ready;

@@ -562,6 +562,48 @@ private slots:
         QCOMPARE(colourAt(2), QStringLiteral("#ff8fa3"));
     }
 
+    void keepsTheCaretInSightBackFromThePreview() {
+        Backend backend;
+        const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->resize(1000, 700);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *editor = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("sourceEditor")));
+        auto *flick = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("editorScroll")));
+        QVERIFY(editor && flick);
+        QString text;
+        for (int i = 0; i < 300; ++i)
+            text += QStringLiteral("Line %1 of the note\n").arg(i);
+        editor->setProperty("text", text);
+        editor->setProperty("cursorPosition", 0);
+        const auto caretTop = [&] {
+            return editor->y() + editor->property("cursorRectangle").toRectF().y() - flick->property("contentY").toReal();
+        };
+
+        // A caret in sight stays where it is.
+        QMetaObject::invokeMethod(window, "placeCaretInView");
+        QCOMPARE(editor->property("cursorPosition").toInt(), 0);
+
+        // The preview was read far below: the caret comes to the first line
+        // there, and the view stays put.
+        QMetaObject::invokeMethod(flick, "scrollTo", Q_ARG(QVariant, 4000.0));
+        const qreal scrolled = flick->property("contentY").toReal();
+        QVERIFY(caretTop() < 0);
+        QMetaObject::invokeMethod(window, "placeCaretInView");
+        QTRY_VERIFY(caretTop() >= 0 && caretTop() < flick->height() / 3);
+        QCOMPARE(flick->property("contentY").toReal(), scrolled);
+        const int caret = editor->property("cursorPosition").toInt();
+        QVERIFY(caret > 0);
+        QCOMPARE(text.at(caret - 1), QLatin1Char('\n'));
+    }
+
     void rendersLatexBlocks() {
         QStringList drawn;
         const auto drawing = [&drawn](const QString &tex) {
