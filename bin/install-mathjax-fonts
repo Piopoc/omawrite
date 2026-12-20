@@ -26,11 +26,12 @@ if [[ $actual != "$integrity" ]]; then
   exit 1
 fi
 
-tar -xzf "$work/font.tgz" -C "$work" package/svg/dynamic package/LICENSE
+tar -xzf "$work/font.tgz" -C "$work" package/svg/dynamic package/package.json
 rm -rf "$target.new"
 mkdir -p "$target.new/svg"
 cp -r "$work/package/svg/dynamic" "$target.new/svg/"
-cp "$work/package/LICENSE" "$target.new/"
+# The licence (Apache-2.0) is named in package.json; keep it beside the font.
+cp "$work/package/package.json" "$target.new/"
 rm -rf "$target"
 mv "$target.new" "$target"
 echo "Installed MathJax $version font parts to $target ($(du -sh "$target" | cut -f1))"
