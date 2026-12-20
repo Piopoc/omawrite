@@ -605,7 +605,7 @@ private slots:
         QCOMPARE(text.at(caret - 1), QLatin1Char('\n'));
     }
 
-    void redrawsAWindowComingBackIntoSight() {
+    void tellsWhenTheWindowComesBackIntoSight() {
         Backend backend;
         const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
         QQmlEngine engine;
@@ -619,15 +619,19 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         QTest::qWait(300);
 
-        // Out of sight, as on another workspace, then back: the window
-        // draws again on its own for a while, not once.
-        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(window, QRegion());
-        QTest::qWait(100);
-        QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+        QSignalSpy back(&backend, &Backend::windowBackInSight);
+        // Shown again without having been out of sight: nothing to tell.
         QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(
             window, QRect(QPoint(), window->size()));
-        QTest::qWait(600);
-        QVERIFY2(frames.count() >= 3, qPrintable(QString::number(frames.count())));
+        QCOMPARE(back.count(), 0);
+        // Out of sight, as on another workspace, then back: told once.
+        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(window, QRegion());
+        QCOMPARE(back.count(), 0);
+        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QRect(QPoint(), window->size()));
+        QWindowSystemInterface::handleExposeEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QRect(QPoint(), window->size()));
+        QCOMPARE(back.count(), 1);
     }
 
     void rendersLatexBlocks() {

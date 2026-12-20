@@ -36,6 +36,15 @@ Item {
         view.runJavaScript("window.scrollBy(0, " + Math.round(pixels) + ")");
     }
 
+    // The page's picture is lost while the window is out of sight, and
+    // Chromium draws it again only when something on it changes: change
+    // nothing visible, twice, to have it drawn.
+    function repaint() {
+        view.runJavaScript("document.documentElement.style.outline = '1px solid transparent';"
+                           + "requestAnimationFrame(function() { requestAnimationFrame(function() {"
+                           + "document.documentElement.style.outline = ''; }); });");
+    }
+
     function giveFocus() {
         view.forceActiveFocus();
     }

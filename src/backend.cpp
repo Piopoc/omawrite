@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFileSystemModel>
 #include <QProcessEnvironment>
@@ -17,8 +18,6 @@
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QQuickItem>
-#include <QQuickWindow>
-#include <QTimer>
 #include <QQuickTextDocument>
 #include <QRegularExpression>
 #include <QScreen>
@@ -294,14 +293,18 @@ void Backend::setParentWindow(QWindow *window) {
 
 bool Backend::eventFilter(QObject *watched, QEvent *event) {
     // Hyprland suspends a window on a workspace out of sight, and Qt then
-    // gives up its surface. Coming back, Qt draws on the new surface at
-    // once, before the compositor shows it, and those first frames come
-    // out black; nothing draws again until an input changes something. So
-    // the window draws a few more frames while it settles.
-    if (event->type() == QEvent::Expose && watched == m_parentWindow && m_parentWindow->isExposed()) {
-        if (auto *window = qobject_cast<QQuickWindow *>(m_parentWindow.data())) {
-            for (const int delay : {50, 150, 400})
-                QTimer::singleShot(delay, window, [window] { window->update(); });
+    // gives up its surface: tell the window when it is back.
+    if (event->type() == QEvent::Expose && watched == m_parentWindow) {
+        // An empty region is how Qt says the window went out of sight.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+        const bool outOfSight = static_cast<QExposeEvent *>(event)->region().isEmpty();
+QT_WARNING_POP
+        if (outOfSight || !m_parentWindow->isExposed()) {
+            m_windowOutOfSight = true;
+        } else if (m_windowOutOfSight) {
+            m_windowOutOfSight = false;
+            emit windowBackInSight();
         }
     }
     return QObject::eventFilter(watched, event);

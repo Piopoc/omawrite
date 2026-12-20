@@ -189,6 +189,10 @@ ApplicationWindow {
     // a preview off screen gets it on its next refresh.
     Connections {
         target: backend
+        function onWindowBackInSight() {
+            if (win.previewMode && previewLoader.item)
+                previewLoader.item.repaint();
+        }
         function onLatexDrawingsReady() {
             if (win.previewMode && previewLoader.item)
                 previewLoader.item.refresh();

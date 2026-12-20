@@ -184,6 +184,8 @@ public slots:
     void retranslate();
 
 signals:
+    // The window was out of sight, on another workspace, and is shown again.
+    void windowBackInSight();
     // A LaTeX drawing for the preview was made: refresh it to show it.
     void latexDrawingsReady();
     void fileUrlChanged();
@@ -206,6 +208,7 @@ signals:
 
 private:
     LatexDrawings *m_latexDrawings = nullptr;
+    bool m_windowOutOfSight = false;
     friend class OmawriteTest;
 
     void loadDocumentText(const QString &text);
