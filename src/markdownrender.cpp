@@ -1,4 +1,6 @@
 #include "markdownrender.h"
+#include <QUrl>
+#include <QStandardPaths>
 
 #include <QColor>
 #include <QFileInfo>
@@ -86,6 +88,15 @@ QString mathJaxUrl() {
     return QFileInfo::exists(path) ? QStringLiteral("file://") + path : QString();
 }
 
+QString mathJaxFontsUrl() {
+    const QString folder = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+                                                  QStringLiteral("omawrite/mathjax-fonts"),
+                                                  QStandardPaths::LocateDirectory);
+    if (folder.isEmpty() || !QFileInfo(folder + QStringLiteral("/mathjax-newcm-font/svg/dynamic")).isDir())
+        return QString();
+    return QUrl::fromLocalFile(folder).toString();
+}
+
 QString page(const QString &body, const Style &style, const QString &mathJax) {
     const QString background = cssColor(style.background, QStringLiteral("#101010"));
     const QString foreground = cssColor(style.foreground, QStringLiteral("#eeeeee"));
@@ -156,6 +167,10 @@ html.scroll-active ::-webkit-scrollbar-thumb:active { background-color: %3; }
     // paragraph stays text.
     QString script;
     if (!mathJax.isEmpty()) {
+        const QString fonts = mathJaxFontsUrl();
+        const QString fontsLoader = fonts.isEmpty()
+            ? QString()
+            : QStringLiteral("\n  loader: { paths: { fonts: '%1' } },").arg(fonts);
         script = QStringLiteral(R"JS(
 <script>
 function prepareMath(root) {
@@ -166,7 +181,7 @@ function prepareMath(root) {
     el.textContent = display ? '\\[' + tex + '\\]' : '\\(' + tex + '\\)';
   }
 }
-window.MathJax = {
+window.MathJax = {%2
   tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] },
   svg: { fontCache: 'global' },
   options: { ignoreHtmlClass: 'tex2jax_ignore', processHtmlClass: 'tex2jax_process',
@@ -181,7 +196,7 @@ function typesetAll() {
 }
 </script>
 <script async src="%1"></script>
-)JS").arg(mathJax);
+)JS").arg(mathJax, fontsLoader);
     } else {
         script = QStringLiteral("<script>function typesetAll() {}</script>");
     }

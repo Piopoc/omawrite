@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+
+# The mathjax package ships MathJax without the font's on-demand parts
+# (calligraphic, fraktur, double-struck letters, large operators...), which
+# MathJax then fetches from cdn.jsdelivr.net, so offline \mathcal fails.
+# This puts those parts where the preview looks for them:
+#   ~/.local/share/omawrite/mathjax-fonts/mathjax-newcm-font/svg/dynamic
+# Run it once, and again after the mathjax package moves to a new version.
+version="$(python3 -c "import json; print(json.load(open('/usr/share/mathjax/package.json'))['version'])")"
+target="${XDG_DATA_HOME:-$HOME/.local/share}/omawrite/mathjax-fonts/mathjax-newcm-font"
+metadata="https://registry.npmjs.org/@mathjax/mathjax-newcm-font/$version"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+read -r tarball integrity < <(curl -fsSL "$metadata" |
+  python3 -c "import json, sys; d = json.load(sys.stdin)['dist']; print(d['tarball'], d['integrity'])")
+echo "Downloading $tarball"
+curl -fsSL "$tarball" -o "$work/font.tgz"
+
+# npm's integrity is sha512 in base64.
+actual="sha512-$(openssl dgst -sha512 -binary "$work/font.tgz" | base64 -w0)"
+if [[ $actual != "$integrity" ]]; then
+  echo "The download does not match npm's checksum; nothing was installed." >&2
+  exit 1
+fi
+
+tar -xzf "$work/font.tgz" -C "$work" package/svg/dynamic package/LICENSE
+rm -rf "$target.new"
+mkdir -p "$target.new/svg"
+cp -r "$work/package/svg/dynamic" "$target.new/svg/"
+cp "$work/package/LICENSE" "$target.new/"
+rm -rf "$target"
+mv "$target.new" "$target"
+echo "Installed MathJax $version font parts to $target ($(du -sh "$target" | cut -f1))"

@@ -40,4 +40,8 @@ QString page(const QString &body, const Style &style, const QString &mathJaxUrl)
 // The system's MathJax, or empty when it is not installed.
 QString mathJaxUrl();
 
+// The folder of MathJax's on-demand font parts that bin/install-mathjax-fonts
+// fills, or empty when there is none and MathJax fetches them from its CDN.
+QString mathJaxFontsUrl();
+
 } // namespace MarkdownRender

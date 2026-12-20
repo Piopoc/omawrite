@@ -634,6 +634,21 @@ private slots:
         QCOMPARE(back.count(), 1);
     }
 
+    void loadsMathJaxFontsFromDisk() {
+        const MarkdownRender::Style style;
+        // Without the fonts installed, MathJax keeps fetching them itself.
+        QVERIFY(!MarkdownRender::page(QString(), style, QStringLiteral("file:///mj.js")).contains(QStringLiteral("loader:")));
+
+        const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        const QString folder = data + QStringLiteral("/omawrite/mathjax-fonts");
+        const auto removeFonts = qScopeGuard([folder] { QDir(folder).removeRecursively(); });
+        QVERIFY(QDir().mkpath(folder + QStringLiteral("/mathjax-newcm-font/svg/dynamic")));
+        const QString page = MarkdownRender::page(QString(), style, QStringLiteral("file:///mj.js"));
+        QVERIFY2(page.contains(QStringLiteral("loader: { paths: { fonts: '") + QUrl::fromLocalFile(folder).toString()
+                               + QStringLiteral("' } },")),
+                 qPrintable(page.mid(page.indexOf(QStringLiteral("window.MathJax")), 200)));
+    }
+
     void rendersLatexBlocks() {
         QStringList drawn;
         const auto drawing = [&drawn](const QString &tex) {
