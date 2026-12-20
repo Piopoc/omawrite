@@ -6,6 +6,8 @@
 
 #include <md4c-html.h>
 
+#include "latexdrawings.h"
+
 namespace MarkdownRender {
 
 namespace {
@@ -40,14 +42,43 @@ QString cssFamily(const QString &family) {
 
 } // namespace
 
-QString bodyHtml(const QString &markdown) {
+QString bodyHtml(const QString &markdown, const std::function<QString(const QString &tex)> &drawing) {
     const QByteArray utf8 = markdown.toUtf8();
     QByteArray html;
     const unsigned parserFlags = MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTML;
     if (md_html(utf8.constData(), MD_SIZE(utf8.size()), appendChunk, &html, parserFlags,
                 MD_HTML_FLAG_SKIP_UTF8_BOM) != 0)
         return {};
-    return QString::fromUtf8(html);
+    QString body = QString::fromUtf8(html);
+
+    static const QRegularExpression latexBlock(
+        QStringLiteral("<pre><code class=\"language-(?:latex|tikz)\">([\\s\\S]*?)</code></pre>"));
+    QString result;
+    qsizetype last = 0;
+    auto blocks = latexBlock.globalMatch(body);
+    while (blocks.hasNext()) {
+        const QRegularExpressionMatch block = blocks.next();
+        result += body.mid(last, block.capturedStart() - last);
+        last = block.capturedEnd();
+        // md4c escaped the source for HTML; TeX wants it back.
+        QString tex = block.captured(1);
+        tex.replace(QLatin1String("&quot;"), QLatin1String("\""));
+        tex.replace(QLatin1String("&lt;"), QLatin1String("<"));
+        tex.replace(QLatin1String("&gt;"), QLatin1String(">"));
+        tex.replace(QLatin1String("&amp;"), QLatin1String("&"));
+        tex = tex.trimmed();
+        if (LatexDrawings::needsTex(tex)) {
+            result += drawing ? drawing(tex) : block.captured(0);
+            continue;
+        }
+        // MathJax finds an environment by itself; bare math needs \[ \].
+        const QString math = tex.startsWith(QLatin1String("\\begin{"))
+            ? tex : QStringLiteral("\\[") + tex + QStringLiteral("\\]");
+        result += QStringLiteral("<div class=\"latex-block tex2jax_process\">") + math.toHtmlEscaped()
+            + QStringLiteral("</div>\n");
+    }
+    result += body.mid(last);
+    return result;
 }
 
 QString mathJaxUrl() {
@@ -97,6 +128,12 @@ li.task-list-item input { margin-right: 0.5em; }
 x-equation { color: %9; }
 x-equation[type="display"] { display: block; text-align: center; margin: 1em 0; overflow-x: auto; }
 mjx-container[display="true"] { margin: 0 !important; }
+.latex-block { color: %9; text-align: center; margin: 1em 0; overflow-x: auto; }
+.latex-drawing { margin: 1em 0; text-align: center; }
+.latex-drawing img { max-width: 100%; }
+.latex-note { color: %7; font-size: 0.8em; margin: 1em 0 0.3em; }
+.latex-error { color: #e06c75; font-size: 0.8em; margin: 1em 0 0.3em; }
+.latex-source { opacity: 0.6; }
 ::selection { background: %6; color: %1; }
 )CSS")
         .arg(background, foreground, cssFamily(style.fontFamily),

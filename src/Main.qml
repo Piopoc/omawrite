@@ -170,6 +170,16 @@ ApplicationWindow {
         editor.forceActiveFocus();
     }
 
+    // A LaTeX drawing made in the background shows as soon as it is ready;
+    // a preview off screen gets it on its next refresh.
+    Connections {
+        target: backend
+        function onLatexDrawingsReady() {
+            if (win.previewMode && previewLoader.item)
+                previewLoader.item.refresh();
+        }
+    }
+
     // A new theme, font, size or width redraws a preview on screen in place,
     // and one off screen when it next shows.
     function previewStyleChanged() {

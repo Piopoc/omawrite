@@ -2,6 +2,8 @@
 
 #include <QString>
 
+#include <functional>
+
 // The preview: the document as HTML, its math typeset by MathJax, on a page
 // that wears the Omarchy theme the editor does.
 namespace MarkdownRender {
@@ -23,7 +25,13 @@ struct Style {
 // $$…$$ come out as <x-equation> elements for the page to typeset. Raw HTML
 // in the document is shown as text: a Markdown file is not a web page, and
 // the preview can read local files.
-QString bodyHtml(const QString &markdown);
+//
+// A ```latex or ```tikz block is LaTeX to show, not code: formulas go to
+// MathJax as display math, and a block that needs TeX itself (a TikZ
+// picture, a table, a list) becomes what drawing() gives for its source,
+// or stays code without one. ```tex stays a listing of LaTeX code.
+QString bodyHtml(const QString &markdown,
+                 const std::function<QString(const QString &tex)> &drawing = {});
 
 // The whole page around a body from bodyHtml(). An empty mathJaxUrl leaves
 // math as its TeX source.

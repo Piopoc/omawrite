@@ -189,6 +189,8 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
 }
 
 Backend::Backend(QObject *parent) : QObject(parent) {
+    m_latexDrawings = new LatexDrawings(this);
+    connect(m_latexDrawings, &LatexDrawings::ready, this, &Backend::latexDrawingsReady);
     // A settings file truncated by a crash reads back as an empty value, and
     // both that and a NaN would clamp to the smallest size rather than fall
     // back to the default.
@@ -588,7 +590,10 @@ void Backend::copyAsHtml() {
 }
 
 QString Backend::previewBody() const {
-    return MarkdownRender::bodyHtml(currentDocumentText());
+    // Drawings take the theme's text colour, as the page around them does.
+    return MarkdownRender::bodyHtml(currentDocumentText(), [this](const QString &tex) {
+        return m_latexDrawings->html(tex, m_themeForeground);
+    });
 }
 
 QString Backend::previewHtml(int fontPixelSize) const {

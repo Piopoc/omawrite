@@ -26,6 +26,7 @@
 #include "markdownhighlighter.h"
 #include "gitstatus.h"
 #include "markdownrender.h"
+#include "latexdrawings.h"
 #include "portalfilepicker.h"
 #include "translator.h"
 
@@ -559,6 +560,83 @@ private slots:
             return QString();
         };
         QCOMPARE(colourAt(2), QStringLiteral("#ff8fa3"));
+    }
+
+    void rendersLatexBlocks() {
+        QStringList drawn;
+        const auto drawing = [&drawn](const QString &tex) {
+            drawn << tex;
+            return QStringLiteral("<figure>drawn</figure>");
+        };
+        const QString body = MarkdownRender::bodyHtml(QStringLiteral(
+            "```latex\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n```\n\n"
+            "```latex\n\\begin{align}\na &< b \\\\\nb &= c\n\\end{align}\n```\n\n"
+            "```latex\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1) node {$a<b$};\n\\end{tikzpicture}\n```\n\n"
+            "```tex\n\\section{Code}\n```\n"), drawing);
+        // Bare math goes to MathJax as display math, an environment as it is.
+        QVERIFY2(body.contains(QStringLiteral("<div class=\"latex-block tex2jax_process\">\\[\\int_0^1 x^2 \\, dx = \\frac{1}{3}\\]</div>")),
+                 qPrintable(body));
+        QVERIFY(body.contains(QStringLiteral("tex2jax_process\">\\begin{align}\na &amp;&lt; b")));
+        // A picture goes to TeX with its source as written.
+        QCOMPARE(drawn, QStringList{QStringLiteral(
+            "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1) node {$a<b$};\n\\end{tikzpicture}")});
+        QVERIFY(body.contains(QStringLiteral("<figure>drawn</figure>")));
+        // ```tex shows LaTeX code.
+        QVERIFY(body.contains(QStringLiteral("<code class=\"language-tex\">\\section{Code}")));
+        // Without a way to draw, a picture stays code.
+        QVERIFY(MarkdownRender::bodyHtml(QStringLiteral("```tikz\n\\tikz \\draw (0,0) circle (1);\n```\n"))
+                    .contains(QStringLiteral("language-tikz")));
+        QVERIFY(LatexDrawings::needsTex(QStringLiteral("\\begin{tabular}{ll} a & b \\end{tabular}")));
+        QVERIFY(!LatexDrawings::needsTex(QStringLiteral("\\begin{pmatrix} a & b \\end{pmatrix}")));
+        // The block's own preamble lines join the document's.
+        const QString document = LatexDrawings::document(
+            QStringLiteral("\\usetikzlibrary{mindmap}\n\\begin{document}\n\\tikz \\node {x};\n\\end{document}"),
+            QStringLiteral("#eeeeee"));
+        QVERIFY(document.indexOf(QStringLiteral("mindmap")) < document.indexOf(QStringLiteral("\\begin{document}")));
+        QCOMPARE(document.count(QStringLiteral("\\end{document}")), 1);
+        QVERIFY(document.contains(QStringLiteral("{HTML}{EEEEEE}")));
+    }
+
+    void drawsLatexPicturesWithTex() {
+        if (!LatexDrawings::available())
+            QSKIP("pdflatex or pdftocairo is not installed");
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        LatexDrawings drawings;
+        drawings.setCacheFolder(cache.path());
+        QSignalSpy ready(&drawings, &LatexDrawings::ready);
+        const QString picture = QStringLiteral("\\begin{tikzpicture}\\draw[->] (0,0) -- (2,1);\\end{tikzpicture}");
+
+        // First a note, then the drawing, in the colour given.
+        QVERIFY(drawings.html(picture, QStringLiteral("#eeeeee")).contains(QStringLiteral("latex-note")));
+        QVERIFY(ready.wait(30000));
+        const QString drawn = drawings.html(picture, QStringLiteral("#eeeeee"));
+        QVERIFY2(drawn.contains(QStringLiteral("<img alt=\"\" src=\"data:image/svg+xml;base64,")), qPrintable(drawn.left(200)));
+        const QStringList svgs = QDir(cache.path()).entryList({QStringLiteral("*.svg")});
+        QCOMPARE(svgs.size(), 1);
+        QFile svg(QDir(cache.path()).filePath(svgs.first()));
+        QVERIFY(svg.open(QIODevice::ReadOnly));
+        QVERIFY(svg.readAll().contains("93.33"));  // #ee = 93.3 %
+        // Only the drawing stays in the cache.
+        QCOMPARE(QDir(cache.path()).entryList(QDir::Files).size(), 1);
+
+        // A mistake shows TeX's complaint with the line, and is not retried.
+        const QString broken = QStringLiteral("\\begin{tikzpicture}\n\\draww (0,0);\n\\end{tikzpicture}");
+        drawings.html(broken, QStringLiteral("#eeeeee"));
+        QVERIFY(ready.wait(30000));
+        const QString failed = drawings.html(broken, QStringLiteral("#eeeeee"));
+        QVERIFY2(failed.contains(QStringLiteral("Undefined control sequence")), qPrintable(failed));
+        // On the block's second line, wherever the page around it puts it.
+        QVERIFY(failed.contains(QStringLiteral("Line 2: Undefined control sequence")));
+
+        // Inside bubblewrap a block cannot read files outside the cache folder.
+        if (QStandardPaths::findExecutable(QStringLiteral("bwrap")).isEmpty())
+            return;
+        QVERIFY(LatexDrawings::texCommand(cache.path(), {}).first().endsWith(QStringLiteral("bwrap")));
+        const QString reader = QStringLiteral("\\begin{tabular}{l}\\input{/etc/hostname}\\end{tabular}");
+        drawings.html(reader, QStringLiteral("#eeeeee"));
+        QVERIFY(ready.wait(30000));
+        QVERIFY(drawings.html(reader, QStringLiteral("#eeeeee")).contains(QStringLiteral("latex-error")));
     }
 
     void rendersMarkdownAndMathAsHtml() {

@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "gitstatus.h"
+#include "latexdrawings.h"
 
 class MarkdownHighlighter;
 class QFont;
@@ -182,6 +183,8 @@ public slots:
     void retranslate();
 
 signals:
+    // A LaTeX drawing for the preview was made: refresh it to show it.
+    void latexDrawingsReady();
     void fileUrlChanged();
     void modifiedChanged();
     void statusChanged();
@@ -201,6 +204,7 @@ signals:
     void externalChangeDetected(bool deleted, bool locallyModified);
 
 private:
+    LatexDrawings *m_latexDrawings = nullptr;
     friend class OmawriteTest;
 
     void loadDocumentText(const QString &text);
